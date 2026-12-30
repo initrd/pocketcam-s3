@@ -470,6 +470,8 @@ bool serviceHardwareButtons() {
   return snapped;
 }
 
+void handleSerialCommands();
+
 void handleStream() {
   setCorsHeaders();
   WiFiClient client = server.client();
