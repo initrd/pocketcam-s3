@@ -12,6 +12,7 @@
  */
 
 #include <Arduino.h>
+#include <SPI.h>
 #include <Wire.h>
 #include <WiFi.h>
 #include <WebServer.h>
@@ -135,7 +136,7 @@ void applySensorFilter(uint8_t idx) {
 
 bool initPMU() {
   if (!pmu.begin(Wire, AXP2101_SLAVE_ADDRESS, I2C_SDA_PIN, I2C_SCL_PIN)) {
-    Serial.println("{"err":"AXP2101 not found"}");
+    Serial.println("{\"err\":\"AXP2101 not found\"}");
     return false;
   }
   // Required camera rails for LilyGO T-Camera S3
@@ -183,7 +184,7 @@ bool initCamera() {
 
   esp_err_t err = esp_camera_init(&c);
   if (err != ESP_OK) {
-    Serial.printf("{"err":"camera_init_failed","code":%d}\n", err);
+    Serial.printf("{\"err\":\"camera_init_failed\",\"code\":%d}\n", err);
     return false;
   }
   applySensorFilter(settings.filterIdx);
@@ -254,7 +255,7 @@ String capturePhotoToFlash() {
   out.close();
   esp_camera_fb_return(fb);
   showToast(String("SNAP ") + fname, 1100);
-  Serial.printf("{"event":"snap","name":"%s"}\n", fname);
+  Serial.printf("{\"event\":\"snap\",\"name\":\"%s\"}\n", fname);
   return String(fname);
 }
 
@@ -388,12 +389,12 @@ void handleGetPhoto() {
   setCorsHeaders();
   String name = server.arg("name");
   if (name.isEmpty() || name.indexOf("..") >= 0) {
-    server.send(400, "application/json", "{"err":"bad name"}");
+    server.send(400, "application/json", "{\"err\":\"bad name\"}");
     return;
   }
   String path = String(PHOTO_DIR) + "/" + name;
   if (!LittleFS.exists(path)) {
-    server.send(404, "application/json", "{"err":"not found"}");
+    server.send(404, "application/json", "{\"err\":\"not found\"}");
     return;
   }
   File f = LittleFS.open(path, FILE_READ);
@@ -405,22 +406,22 @@ void handleDeletePhoto() {
   setCorsHeaders();
   String name = server.arg("name");
   if (name.isEmpty() || name.indexOf("..") >= 0) {
-    server.send(400, "application/json", "{"ok":false}");
+    server.send(400, "application/json", "{\"ok\":false}");
     return;
   }
   String path = String(PHOTO_DIR) + "/" + name;
   bool removed = LittleFS.remove(path);
-  server.send(200, "application/json", removed ? "{"ok":true}" : "{"ok":false}");
+  server.send(200, "application/json", removed ? "{\"ok\":true}" : "{\"ok\":false}");
 }
 
 void handleCapture() {
   setCorsHeaders();
   String name = capturePhotoToFlash();
   if (name.isEmpty()) {
-    server.send(500, "application/json", "{"ok":false}");
+    server.send(500, "application/json", "{\"ok\":false}");
     return;
   }
-  server.send(200, "application/json", String("{"ok":true,"name":"") + name + ""}");
+  server.send(200, "application/json", String("{\"ok\":true,\"name\":\"") + name + "\"}");
 }
 
 void handleBurst() {
@@ -447,7 +448,7 @@ void handleFilter() {
     saveSettings();
     showToast(String("FILTER ") + FILTER_NAMES[settings.filterIdx], 800);
   }
-  server.send(200, "application/json", String("{"ok":true,"filter":"") + FILTER_NAMES[settings.filterIdx] + ""}");
+  server.send(200, "application/json", String("{\"ok\":true,\"filter\":\"") + FILTER_NAMES[settings.filterIdx] + "\"}");
 }
 
 void handleSerialCommands() {
@@ -458,7 +459,7 @@ void handleSerialCommands() {
 
   JsonDocument req;
   if (deserializeJson(req, line) != DeserializationError::Ok) {
-    Serial.println("{"err":"invalid_json"}");
+    Serial.println("{\"err\":\"invalid_json\"}");
     return;
   }
 
@@ -490,18 +491,18 @@ void handleSerialCommands() {
     applySensorFilter(settings.filterIdx);
     saveSettings();
     showToast("CONFIG SAVED", 1000);
-    Serial.println("{"ok":true,"event":"config_saved"}");
+    Serial.println("{\"ok\":true,\"event\":\"config_saved\"}");
   } else if (cmd == "snap") {
     String n = capturePhotoToFlash();
-    Serial.printf("{"ok":%s,"name":"%s"}\n", n.isEmpty() ? "false" : "true", n.c_str());
+    Serial.printf("{\"ok\":%s,\"name\":\"%s\"}\n", n.isEmpty() ? "false" : "true", n.c_str());
   } else if (cmd == "format_fs") {
     LittleFS.format();
     LittleFS.mkdir(PHOTO_DIR);
     nextPhotoSeq = 1;
     showToast("FS FORMATTED", 1000);
-    Serial.println("{"ok":true,"event":"fs_formatted"}");
+    Serial.println("{\"ok\":true,\"event\":\"fs_formatted\"}");
   } else if (cmd == "reboot") {
-    Serial.println("{"ok":true,"event":"rebooting"}");
+    Serial.println("{\"ok\":true,\"event\":\"rebooting\"}");
     delay(100);
     ESP.restart();
   }
@@ -528,7 +529,7 @@ void setup() {
   }
 
   if (!LittleFS.begin(true)) {
-    Serial.println("{"err":"littlefs_mount_failed"}");
+    Serial.println("{\"err\":\"littlefs_mount_failed\"}");
   } else if (!LittleFS.exists(PHOTO_DIR)) {
     LittleFS.mkdir(PHOTO_DIR);
   }
@@ -559,7 +560,7 @@ void setup() {
   });
   server.begin();
 
-  Serial.printf("{"ready":true,"ssid":"%s","ip":"%s","camera":%s}\n",
+  Serial.printf("{\"ready\":true,\"ssid\":\"%s\",\"ip\":\"%s\",\"camera\":%s}\n",
                 settings.apSsid.c_str(),
                 WiFi.softAPIP().toString().c_str(),
                 cameraReady ? "true" : "false");
