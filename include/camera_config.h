@@ -22,6 +22,7 @@
 #define DEFAULT_MAX_PHOTOS      120
 #define DEFAULT_VFLIP           0
 #define DEFAULT_HMIRROR         0
+#define DEFAULT_EXPOSURE_EV     0   // -2 (darker) .. +2 (brighter)
 
 // ---- Official LilyGO T-Camera S3 v1.6 (20221107) OV2640 Pinout ----
 #define PWDN_GPIO_NUM           -1

@@ -2,7 +2,7 @@
  * PocketCam S3 — Retro Y2K Digicam Firmware for LilyGO T-Camera S3 (ESP32-S3)
  *
  * Features:
- *   - AXP2101 PMU power rail startup (ALDO1=1.8V, ALDO2=2.8V, ALDO4=3.0V)
+ *   - AXP2101 PMU power rail startup (ALDO1=1.5V, ALDO2=3.0V, ALDO4=3.0V)
  *   - OV2640 camera with real-time hardware effect filters (PSRAM enabled)
  *   - 128x64 SSD1306 OLED status, countdown, battery & Wi-Fi AP screen
  *   - Dual buttons: BOOT (GPIO0) Shutter/Burst, PWR (AXP2101) Filter/Wi-Fi info
@@ -41,6 +41,9 @@ struct RuntimeSettings {
   uint8_t burstCount;
   uint8_t timerSeconds;
   uint16_t maxPhotos;
+  int8_t exposureEv;
+  bool vflip;
+  bool hmirror;
 };
 
 RuntimeSettings settings;
@@ -84,6 +87,9 @@ void loadSettings() {
   settings.burstCount = prefs.getUChar("burst", DEFAULT_BURST_COUNT);
   settings.timerSeconds = prefs.getUChar("timer", DEFAULT_TIMER_SECONDS);
   settings.maxPhotos = prefs.getUShort("maxp", DEFAULT_MAX_PHOTOS);
+  settings.exposureEv = constrain((int)prefs.getChar("ev", DEFAULT_EXPOSURE_EV), -2, 2);
+  settings.vflip = prefs.getBool("vflip", DEFAULT_VFLIP != 0);
+  settings.hmirror = prefs.getBool("hmirror", DEFAULT_HMIRROR != 0);
   prefs.end();
 }
 
@@ -97,12 +103,43 @@ void saveSettings() {
   prefs.putUChar("burst", settings.burstCount);
   prefs.putUChar("timer", settings.timerSeconds);
   prefs.putUShort("maxp", settings.maxPhotos);
+  prefs.putChar("ev", settings.exposureEv);
+  prefs.putBool("vflip", settings.vflip);
+  prefs.putBool("hmirror", settings.hmirror);
   prefs.end();
+}
+
+framesize_t getStillFrameSize() {
+  return psramFound() ? DEFAULT_FRAMESIZE : FRAMESIZE_VGA;
+}
+
+void flushCameraFrames(uint8_t count) {
+  for (uint8_t i = 0; i < count; i++) {
+    camera_fb_t* tmp = esp_camera_fb_get();
+    if (tmp) esp_camera_fb_return(tmp);
+    delay(25);
+  }
 }
 
 void applySensorFilter(uint8_t idx) {
   sensor_t* s = esp_camera_sensor_get();
   if (!s) return;
+
+  // Enable full OV2640 auto-exposure, gain, white balance & lens/gamma correction
+  s->set_exposure_ctrl(s, 1);
+  s->set_aec2(s, 1);
+  s->set_ae_level(s, constrain((int)settings.exposureEv, -2, 2));
+  s->set_gain_ctrl(s, 1);
+  s->set_gainceiling(s, (gainceiling_t)6); // up to 128x for indoor / low-light shots
+  s->set_whitebal(s, 1);
+  s->set_awb_gain(s, 1);
+  s->set_wb_mode(s, 0);
+  s->set_bpc(s, 1);
+  s->set_wpc(s, 1);
+  s->set_raw_gma(s, 1);
+  s->set_lenc(s, 1);
+  s->set_brightness(s, 1);
+
   switch (idx) {
     case 0: // CCD Cool
       s->set_special_effect(s, 0);
@@ -125,13 +162,13 @@ void applySensorFilter(uint8_t idx) {
       break;
     case 4: // Night Green
       s->set_special_effect(s, 4);
-      s->set_brightness(s, 1);
+      s->set_brightness(s, 2);
       s->set_contrast(s, 1);
       break;
   }
   s->set_quality(s, settings.jpegQuality);
-  s->set_vflip(s, DEFAULT_VFLIP);
-  s->set_hmirror(s, DEFAULT_HMIRROR);
+  s->set_vflip(s, settings.vflip ? 1 : 0);
+  s->set_hmirror(s, settings.hmirror ? 1 : 0);
 }
 
 bool initPMU() {
@@ -201,6 +238,8 @@ bool initCamera() {
     return false;
   }
   applySensorFilter(settings.filterIdx);
+  // Warm up OV2640 AE/AWB so the first captured frame isn't dark
+  flushCameraFrames(5);
   return true;
 }
 
@@ -248,12 +287,24 @@ void pruneOldestIfNeeded() {
   }
 }
 
-String capturePhotoToFlash() {
+String capturePhotoToFlash(uint16_t* outW = nullptr, uint16_t* outH = nullptr) {
   if (!cameraReady) return "";
   pruneOldestIfNeeded();
 
+  // Always enforce the exact same 4:3 still resolution & quality for BOOT and web captures
+  sensor_t* s = esp_camera_sensor_get();
+  if (s) {
+    framesize_t target = getStillFrameSize();
+    bool resized = (s->status.framesize != target);
+    s->set_framesize(s, target);
+    s->set_quality(s, settings.jpegQuality);
+    flushCameraFrames(resized ? 2 : 1);
+  }
+
   camera_fb_t* fb = esp_camera_fb_get();
   if (!fb) return "";
+  if (outW) *outW = fb->width;
+  if (outH) *outH = fb->height;
 
   char fname[32];
   snprintf(fname, sizeof(fname), "IMG_%04lu.jpg", (unsigned long)nextPhotoSeq++);
@@ -266,9 +317,11 @@ String capturePhotoToFlash() {
   }
   out.write(fb->buf, fb->len);
   out.close();
+  uint16_t w = fb->width;
+  uint16_t h = fb->height;
   esp_camera_fb_return(fb);
   showToast(String("SNAP ") + fname, 1100);
-  Serial.printf("{\"event\":\"snap\",\"name\":\"%s\"}\n", fname);
+  Serial.printf("{\"event\":\"snap\",\"name\":\"%s\",\"w\":%u,\"h\":%u}\n", fname, w, h);
   return String(fname);
 }
 
@@ -340,19 +393,86 @@ void drawOled() {
   display.display();
 }
 
+void serviceHardwareButtons() {
+  // Button 1: BOOT (GPIO 0) — Short press = Snap, Long press = Burst
+  bool down = (digitalRead(BTN_SHUTTER_PIN) == LOW);
+  if (down && !shutterWasDown) {
+    shutterDownAt = millis();
+    shutterLongFired = false;
+  } else if (down && !shutterLongFired && (millis() - shutterDownAt >= BTN_LONG_PRESS_MS)) {
+    shutterLongFired = true;
+    for (uint8_t i = 0; i < settings.burstCount; i++) {
+      capturePhotoToFlash();
+      drawOled();
+      delay(160);
+    }
+  } else if (!down && shutterWasDown && !shutterLongFired) {
+    capturePhotoToFlash();
+  }
+  shutterWasDown = down;
+
+  // Button 2: AXP2101 PWR — Short press = Cycle Filter, Long press = Toggle Wi-Fi Screen
+  if (pmuIrqFlag) {
+    pmuIrqFlag = false;
+    pmu.getIrqStatus();
+    if (pmu.isPekeyShortPressIrq()) {
+      settings.filterIdx = (settings.filterIdx + 1) % NUM_FILTERS;
+      applySensorFilter(settings.filterIdx);
+      saveSettings();
+      showToast(String("FILTER ") + FILTER_NAMES[settings.filterIdx], 850);
+    }
+    if (pmu.isPekeyLongPressIrq()) {
+      showWifiScreen = !showWifiScreen;
+      showToast(showWifiScreen ? "WIFI INFO" : "VIEWFINDER", 700);
+    }
+    pmu.clearIrqStatus();
+  }
+}
+
 void handleStream() {
   setCorsHeaders();
   WiFiClient client = server.client();
-  String hdr = "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\nAccess-Control-Allow-Origin: *\r\n\r\n";
+  client.setNoDelay(true);
+
+  bool highRes = (server.arg("res") == "vga");
+  framesize_t streamSize = highRes ? FRAMESIZE_VGA : FRAMESIZE_QVGA; // both exact 4:3
+  int streamQual = highRes ? 14 : 16;
+
+  sensor_t* s = esp_camera_sensor_get();
+  if (s) {
+    s->set_framesize(s, streamSize);
+    s->set_quality(s, streamQual);
+    flushCameraFrames(1);
+  }
+
+  String hdr = "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n\r\n";
   client.print(hdr);
+
   while (client.connected()) {
+    // Allow physical shutter/filter buttons while watching the live stream
+    if (digitalRead(BTN_SHUTTER_PIN) == LOW || pmuIrqFlag || shutterWasDown) {
+      serviceHardwareButtons();
+      if (s) {
+        s->set_framesize(s, streamSize);
+        s->set_quality(s, streamQual);
+      }
+      drawOled();
+    }
+
     camera_fb_t* fb = esp_camera_fb_get();
     if (!fb) break;
-    client.printf("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n", fb->len);
-    client.write(fb->buf, fb->len);
-    client.print("\r\n");
+    size_t hdrWritten = client.printf("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n", fb->len);
+    size_t bodyWritten = client.write(fb->buf, fb->len);
+    size_t tailWritten = client.print("\r\n");
     esp_camera_fb_return(fb);
-    delay(45);
+    if (hdrWritten == 0 || bodyWritten != fb->len || tailWritten == 0) break;
+    delay(8);
+  }
+
+  // Restore full still resolution when the viewer disconnects
+  if (s) {
+    s->set_framesize(s, getStillFrameSize());
+    s->set_quality(s, settings.jpegQuality);
   }
 }
 
@@ -368,6 +488,9 @@ void handleStatus() {
   doc["batteryPct"] = pmu.getBatteryPercent();
   doc["filter"] = FILTER_NAMES[settings.filterIdx];
   doc["filterIdx"] = settings.filterIdx;
+  doc["exposureEv"] = settings.exposureEv;
+  doc["vflip"] = settings.vflip;
+  doc["hmirror"] = settings.hmirror;
   doc["uptimeSec"] = millis() / 1000;
   String out;
   serializeJson(doc, out);
@@ -429,12 +552,15 @@ void handleDeletePhoto() {
 
 void handleCapture() {
   setCorsHeaders();
-  String name = capturePhotoToFlash();
+  uint16_t w = 0, h = 0;
+  String name = capturePhotoToFlash(&w, &h);
   if (name.isEmpty()) {
     server.send(500, "application/json", "{\"ok\":false}");
     return;
   }
-  server.send(200, "application/json", String("{\"ok\":true,\"name\":\"") + name + "\"}");
+  char buf[96];
+  snprintf(buf, sizeof(buf), "{\"ok\":true,\"name\":\"%s\",\"w\":%u,\"h\":%u}", name.c_str(), w, h);
+  server.send(200, "application/json", buf);
 }
 
 void handleBurst() {
@@ -464,6 +590,33 @@ void handleFilter() {
   server.send(200, "application/json", String("{\"ok\":true,\"filter\":\"") + FILTER_NAMES[settings.filterIdx] + "\"}");
 }
 
+void handleExposure() {
+  setCorsHeaders();
+  if (server.hasArg("ev")) {
+    settings.exposureEv = constrain(server.arg("ev").toInt(), -2, 2);
+    applySensorFilter(settings.filterIdx);
+    saveSettings();
+    showToast(String("EV ") + (settings.exposureEv > 0 ? "+" : "") + String(settings.exposureEv), 800);
+  }
+  char buf[48];
+  snprintf(buf, sizeof(buf), "{\"ok\":true,\"exposureEv\":%d}", settings.exposureEv);
+  server.send(200, "application/json", buf);
+}
+
+void handleOrient() {
+  setCorsHeaders();
+  if (server.hasArg("vflip")) settings.vflip = (server.arg("vflip").toInt() != 0);
+  if (server.hasArg("hmirror")) settings.hmirror = (server.arg("hmirror").toInt() != 0);
+  applySensorFilter(settings.filterIdx);
+  saveSettings();
+  showToast(String("FLIP ") + (settings.vflip ? "180" : "0"), 800);
+  char buf[64];
+  snprintf(buf, sizeof(buf), "{\"ok\":true,\"vflip\":%s,\"hmirror\":%s}",
+           settings.vflip ? "true" : "false",
+           settings.hmirror ? "true" : "false");
+  server.send(200, "application/json", buf);
+}
+
 void handleSerialCommands() {
   if (!Serial.available()) return;
   String line = Serial.readStringUntil('\n');
@@ -488,6 +641,9 @@ void handleSerialCommands() {
     res["burstCount"] = settings.burstCount;
     res["timerSeconds"] = settings.timerSeconds;
     res["maxPhotos"] = settings.maxPhotos;
+    res["exposureEv"] = settings.exposureEv;
+    res["vflip"] = settings.vflip;
+    res["hmirror"] = settings.hmirror;
     res["photos"] = countPhotos();
     res["freeBytes"] = LittleFS.totalBytes() - LittleFS.usedBytes();
     res["batteryPct"] = pmu.getBatteryPercent();
@@ -501,6 +657,10 @@ void handleSerialCommands() {
     if (req["burstCount"].is<int>()) settings.burstCount = constrain(req["burstCount"].as<int>(), 2, 8);
     if (req["timerSeconds"].is<int>()) settings.timerSeconds = req["timerSeconds"].as<int>();
     if (req["maxPhotos"].is<int>()) settings.maxPhotos = constrain(req["maxPhotos"].as<int>(), 10, 400);
+    if (req["ev"].is<int>()) settings.exposureEv = constrain(req["ev"].as<int>(), -2, 2);
+    if (req["exposureEv"].is<int>()) settings.exposureEv = constrain(req["exposureEv"].as<int>(), -2, 2);
+    if (req["vflip"].is<bool>()) settings.vflip = req["vflip"].as<bool>();
+    if (req["hmirror"].is<bool>()) settings.hmirror = req["hmirror"].as<bool>();
     applySensorFilter(settings.filterIdx);
     saveSettings();
     showToast("CONFIG SAVED", 1000);
@@ -570,6 +730,8 @@ void setup() {
   server.on("/api/capture", HTTP_POST, handleCapture);
   server.on("/api/burst", HTTP_POST, handleBurst);
   server.on("/api/filter", HTTP_GET, handleFilter);
+  server.on("/api/exposure", HTTP_GET, handleExposure);
+  server.on("/api/orient", HTTP_GET, handleOrient);
   server.onNotFound([]() {
     if (server.method() == HTTP_OPTIONS) {
       setCorsHeaders();
@@ -598,39 +760,7 @@ void loop() {
   server.handleClient();
   handleSerialCommands();
 
-  // Button 1: BOOT (GPIO 0) — Short press = Snap, Long press = Burst
-  bool down = (digitalRead(BTN_SHUTTER_PIN) == LOW);
-  if (down && !shutterWasDown) {
-    shutterDownAt = millis();
-    shutterLongFired = false;
-  } else if (down && !shutterLongFired && (millis() - shutterDownAt >= BTN_LONG_PRESS_MS)) {
-    shutterLongFired = true;
-    for (uint8_t i = 0; i < settings.burstCount; i++) {
-      capturePhotoToFlash();
-      drawOled();
-      delay(160);
-    }
-  } else if (!down && shutterWasDown && !shutterLongFired) {
-    capturePhotoToFlash();
-  }
-  shutterWasDown = down;
-
-  // Button 2: AXP2101 PWR — Short press = Cycle Filter, Long press = Toggle Wi-Fi Screen
-  if (pmuIrqFlag) {
-    pmuIrqFlag = false;
-    pmu.getIrqStatus();
-    if (pmu.isPekeyShortPressIrq()) {
-      settings.filterIdx = (settings.filterIdx + 1) % NUM_FILTERS;
-      applySensorFilter(settings.filterIdx);
-      saveSettings();
-      showToast(String("FILTER ") + FILTER_NAMES[settings.filterIdx], 850);
-    }
-    if (pmu.isPekeyLongPressIrq()) {
-      showWifiScreen = !showWifiScreen;
-      showToast(showWifiScreen ? "WIFI INFO" : "VIEWFINDER", 700);
-    }
-    pmu.clearIrqStatus();
-  }
+  serviceHardwareButtons();
 
   if (millis() - lastOledRefresh >= 250) {
     lastOledRefresh = millis();
