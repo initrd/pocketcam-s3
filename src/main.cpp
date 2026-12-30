@@ -1,0 +1,611 @@
+/**
+ * PocketCam S3 — Retro Y2K Digicam Firmware for LilyGO T-Camera S3 (ESP32-S3)
+ *
+ * Features:
+ *   - AXP2101 PMU power rail startup (ALDO1=1.8V, ALDO2=2.8V, ALDO4=3.0V)
+ *   - OV2640 camera with real-time hardware effect filters (PSRAM enabled)
+ *   - 128x64 SSD1306 OLED status, countdown, battery & Wi-Fi AP screen
+ *   - Dual buttons: BOOT (GPIO0) Shutter/Burst, PWR (AXP2101) Filter/Wi-Fi info
+ *   - LittleFS internal flash camera roll with automatic ring-buffer pruning
+ *   - Standalone SoftAP Wi-Fi web server (192.168.4.1) with MJPEG stream & REST API
+ *   - Live USB WebSerial JSON configuration console (update SSID/filter w/o reflash)
+ */
+
+#include <Arduino.h>
+#include <Wire.h>
+#include <WiFi.h>
+#include <WebServer.h>
+#include <LittleFS.h>
+#include <Preferences.h>
+#include <ArduinoJson.h>
+#include <Adafruit_GFX.h>
+#include <Adafruit_SSD1306.h>
+#define XPOWERS_CHIP_AXP2101
+#include "XPowersLib.h"
+#include "esp_camera.h"
+#include "camera_config.h"
+#include "web_ui.h"
+
+XPowersAXP2101 pmu;
+Adafruit_SSD1306 display(OLED_WIDTH, OLED_HEIGHT, &Wire, -1);
+WebServer server(80);
+Preferences prefs;
+
+struct RuntimeSettings {
+  String apSsid;
+  String apPassword;
+  uint8_t filterIdx;
+  bool dateStamp;
+  uint8_t jpegQuality;
+  uint8_t burstCount;
+  uint8_t timerSeconds;
+  uint16_t maxPhotos;
+};
+
+RuntimeSettings settings;
+
+const char* FILTER_NAMES[] = {"CCD", "VVD", "VHS", "B&W", "NGT"};
+const int NUM_FILTERS = 5;
+
+bool showWifiScreen = false;
+volatile bool pmuIrqFlag = false;
+bool cameraReady = false;
+uint32_t nextPhotoSeq = 1;
+unsigned long shutterDownAt = 0;
+bool shutterWasDown = false;
+bool shutterLongFired = false;
+unsigned long lastOledRefresh = 0;
+String oledToast = "";
+unsigned long oledToastUntil = 0;
+
+void IRAM_ATTR onPmuIrq() {
+  pmuIrqFlag = true;
+}
+
+void setCorsHeaders() {
+  server.sendHeader("Access-Control-Allow-Origin", "*");
+  server.sendHeader("Access-Control-Allow-Methods", "GET,POST,DELETE,OPTIONS");
+  server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
+}
+
+void showToast(const String& text, uint32_t ms = 1200) {
+  oledToast = text;
+  oledToastUntil = millis() + ms;
+}
+
+void loadSettings() {
+  prefs.begin("pocketcam", true);
+  settings.apSsid = prefs.getString("ssid", DEFAULT_AP_SSID);
+  settings.apPassword = prefs.getString("pass", DEFAULT_AP_PASSWORD);
+  settings.filterIdx = prefs.getUChar("filter", DEFAULT_FILTER_IDX) % NUM_FILTERS;
+  settings.dateStamp = prefs.getBool("stamp", DEFAULT_DATE_STAMP);
+  settings.jpegQuality = prefs.getUChar("qual", DEFAULT_JPEG_QUALITY);
+  settings.burstCount = prefs.getUChar("burst", DEFAULT_BURST_COUNT);
+  settings.timerSeconds = prefs.getUChar("timer", DEFAULT_TIMER_SECONDS);
+  settings.maxPhotos = prefs.getUShort("maxp", DEFAULT_MAX_PHOTOS);
+  prefs.end();
+}
+
+void saveSettings() {
+  prefs.begin("pocketcam", false);
+  prefs.putString("ssid", settings.apSsid);
+  prefs.putString("pass", settings.apPassword);
+  prefs.putUChar("filter", settings.filterIdx);
+  prefs.putBool("stamp", settings.dateStamp);
+  prefs.putUChar("qual", settings.jpegQuality);
+  prefs.putUChar("burst", settings.burstCount);
+  prefs.putUChar("timer", settings.timerSeconds);
+  prefs.putUShort("maxp", settings.maxPhotos);
+  prefs.end();
+}
+
+void applySensorFilter(uint8_t idx) {
+  sensor_t* s = esp_camera_sensor_get();
+  if (!s) return;
+  switch (idx) {
+    case 0: // CCD Cool
+      s->set_special_effect(s, 0);
+      s->set_saturation(s, 0);
+      s->set_contrast(s, 1);
+      break;
+    case 1: // Y2K Vivid
+      s->set_special_effect(s, 0);
+      s->set_saturation(s, 2);
+      s->set_contrast(s, 1);
+      break;
+    case 2: // VHS Warm / Sepia
+      s->set_special_effect(s, 3);
+      s->set_saturation(s, -1);
+      s->set_contrast(s, 0);
+      break;
+    case 3: // Hi-Con B&W
+      s->set_special_effect(s, 2);
+      s->set_contrast(s, 2);
+      break;
+    case 4: // Night Green
+      s->set_special_effect(s, 4);
+      s->set_brightness(s, 1);
+      s->set_contrast(s, 1);
+      break;
+  }
+  s->set_quality(s, settings.jpegQuality);
+  s->set_vflip(s, DEFAULT_VFLIP);
+  s->set_hmirror(s, DEFAULT_HMIRROR);
+}
+
+bool initPMU() {
+  if (!pmu.begin(Wire, AXP2101_SLAVE_ADDRESS, I2C_SDA_PIN, I2C_SCL_PIN)) {
+    Serial.println("{"err":"AXP2101 not found"}");
+    return false;
+  }
+  // Required camera rails for LilyGO T-Camera S3
+  pmu.setALDO1Voltage(1800);
+  pmu.enableALDO1();
+  pmu.setALDO2Voltage(2800);
+  pmu.enableALDO2();
+  pmu.setALDO4Voltage(3000);
+  pmu.enableALDO4();
+  pmu.disableTSPinMeasure();
+  pmu.clearIrqStatus();
+  pmu.enableIRQ(XPOWERS_AXP2101_PKEY_SHORT_IRQ | XPOWERS_AXP2101_PKEY_LONG_IRQ);
+  pinMode(PMU_IRQ_PIN, INPUT_PULLUP);
+  attachInterrupt(digitalPinToInterrupt(PMU_IRQ_PIN), onPmuIrq, FALLING);
+  return true;
+}
+
+bool initCamera() {
+  camera_config_t c;
+  c.ledc_channel = LEDC_CHANNEL_0;
+  c.ledc_timer = LEDC_TIMER_0;
+  c.pin_d0 = Y2_GPIO_NUM;
+  c.pin_d1 = Y3_GPIO_NUM;
+  c.pin_d2 = Y4_GPIO_NUM;
+  c.pin_d3 = Y5_GPIO_NUM;
+  c.pin_d4 = Y6_GPIO_NUM;
+  c.pin_d5 = Y7_GPIO_NUM;
+  c.pin_d6 = Y8_GPIO_NUM;
+  c.pin_d7 = Y9_GPIO_NUM;
+  c.pin_xclk = XCLK_GPIO_NUM;
+  c.pin_pclk = PCLK_GPIO_NUM;
+  c.pin_vsync = VSYNC_GPIO_NUM;
+  c.pin_href = HREF_GPIO_NUM;
+  c.pin_sccb_sda = SIOD_GPIO_NUM;
+  c.pin_sccb_scl = SIOC_GPIO_NUM;
+  c.pin_pwdn = PWDN_GPIO_NUM;
+  c.pin_reset = RESET_GPIO_NUM;
+  c.xclk_freq_hz = 20000000;
+  c.pixel_format = PIXFORMAT_JPEG;
+  c.frame_size = psramFound() ? DEFAULT_FRAMESIZE : FRAMESIZE_VGA;
+  c.jpeg_quality = settings.jpegQuality;
+  c.fb_count = psramFound() ? 2 : 1;
+  c.fb_location = psramFound() ? CAMERA_FB_IN_PSRAM : CAMERA_FB_IN_DRAM;
+  c.grab_mode = CAMERA_GRAB_LATEST;
+
+  esp_err_t err = esp_camera_init(&c);
+  if (err != ESP_OK) {
+    Serial.printf("{"err":"camera_init_failed","code":%d}\n", err);
+    return false;
+  }
+  applySensorFilter(settings.filterIdx);
+  return true;
+}
+
+uint16_t countPhotos() {
+  uint16_t count = 0;
+  File dir = LittleFS.open(PHOTO_DIR);
+  if (!dir || !dir.isDirectory()) return 0;
+  File f = dir.openNextFile();
+  while (f) {
+    if (!f.isDirectory() && String(f.name()).endsWith(".jpg")) count++;
+    f = dir.openNextFile();
+  }
+  return count;
+}
+
+void scanNextPhotoSeq() {
+  File dir = LittleFS.open(PHOTO_DIR);
+  if (!dir || !dir.isDirectory()) return;
+  File f = dir.openNextFile();
+  while (f) {
+    String n = String(f.name());
+    int idx = n.indexOf("IMG_");
+    if (idx >= 0) {
+      uint32_t seq = n.substring(idx + 4, idx + 8).toInt();
+      if (seq >= nextPhotoSeq) nextPhotoSeq = seq + 1;
+    }
+    f = dir.openNextFile();
+  }
+}
+
+void pruneOldestIfNeeded() {
+  while (countPhotos() >= settings.maxPhotos || (LittleFS.totalBytes() - LittleFS.usedBytes()) < 180000) {
+    String oldest = "";
+    File dir = LittleFS.open(PHOTO_DIR);
+    if (!dir) break;
+    File f = dir.openNextFile();
+    while (f) {
+      String n = String(f.name());
+      if (n.endsWith(".jpg") && (oldest.isEmpty() || n < oldest)) oldest = n;
+      f = dir.openNextFile();
+    }
+    if (oldest.isEmpty()) break;
+    if (!oldest.startsWith("/")) oldest = String(PHOTO_DIR) + "/" + oldest;
+    LittleFS.remove(oldest);
+  }
+}
+
+String capturePhotoToFlash() {
+  if (!cameraReady) return "";
+  pruneOldestIfNeeded();
+
+  camera_fb_t* fb = esp_camera_fb_get();
+  if (!fb) return "";
+
+  char fname[32];
+  snprintf(fname, sizeof(fname), "IMG_%04lu.jpg", (unsigned long)nextPhotoSeq++);
+  String fullPath = String(PHOTO_DIR) + "/" + fname;
+
+  File out = LittleFS.open(fullPath, FILE_WRITE);
+  if (!out) {
+    esp_camera_fb_return(fb);
+    return "";
+  }
+  out.write(fb->buf, fb->len);
+  out.close();
+  esp_camera_fb_return(fb);
+  showToast(String("SNAP ") + fname, 1100);
+  Serial.printf("{"event":"snap","name":"%s"}\n", fname);
+  return String(fname);
+}
+
+void drawOled() {
+  display.clearDisplay();
+  display.setTextColor(SSD1306_WHITE);
+
+  int batt = pmu.getBatteryPercent();
+  if (batt < 0 || batt > 100) batt = 100;
+
+  if (millis() < oledToastUntil && !oledToast.isEmpty()) {
+    display.fillRect(0, 0, 128, 64, SSD1306_WHITE);
+    display.setTextColor(SSD1306_BLACK);
+    display.setTextSize(1);
+    display.setCursor(8, 28);
+    display.print(oledToast);
+    display.display();
+    return;
+  }
+
+  // Top bar
+  display.setTextSize(1);
+  display.setCursor(0, 0);
+  display.print(showWifiScreen ? "WIFI AP" : FILTER_NAMES[settings.filterIdx]);
+  display.setCursor(52, 0);
+  display.print("Q");
+  display.print(settings.jpegQuality);
+  display.setCursor(98, 0);
+  display.print(batt);
+  display.print("%");
+  display.drawLine(0, 10, 128, 10, SSD1306_WHITE);
+
+  if (showWifiScreen) {
+    display.setCursor(0, 16);
+    display.print("SSID: ");
+    display.println(settings.apSsid);
+    display.setCursor(0, 28);
+    display.print("PASS: ");
+    display.println(settings.apPassword);
+    display.setCursor(0, 42);
+    display.print("URL : 192.168.4.1");
+    display.setCursor(0, 54);
+    display.print("CLNT: ");
+    display.print(WiFi.softAPgetStationNum());
+  } else {
+    // Retro viewfinder corner reticle
+    display.drawLine(6, 16, 16, 16, SSD1306_WHITE);
+    display.drawLine(6, 16, 6, 26, SSD1306_WHITE);
+    display.drawLine(112, 16, 122, 16, SSD1306_WHITE);
+    display.drawLine(122, 16, 122, 26, SSD1306_WHITE);
+    display.drawLine(6, 48, 16, 48, SSD1306_WHITE);
+    display.drawLine(6, 38, 6, 48, SSD1306_WHITE);
+    display.drawLine(112, 48, 122, 48, SSD1306_WHITE);
+    display.drawLine(122, 38, 122, 48, SSD1306_WHITE);
+
+    display.setTextSize(2);
+    display.setCursor(28, 24);
+    uint16_t n = countPhotos();
+    if (n < 10) display.print("00");
+    else if (n < 100) display.print("0");
+    display.print(n);
+    display.setTextSize(1);
+    display.setCursor(74, 31);
+    display.print("SHOT");
+
+    display.setCursor(0, 56);
+    display.print("BOOT:SNAP  PWR:FLTR");
+  }
+  display.display();
+}
+
+void handleStream() {
+  setCorsHeaders();
+  WiFiClient client = server.client();
+  String hdr = "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\nAccess-Control-Allow-Origin: *\r\n\r\n";
+  client.print(hdr);
+  while (client.connected()) {
+    camera_fb_t* fb = esp_camera_fb_get();
+    if (!fb) break;
+    client.printf("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n", fb->len);
+    client.write(fb->buf, fb->len);
+    client.print("\r\n");
+    esp_camera_fb_return(fb);
+    delay(45);
+  }
+}
+
+void handleStatus() {
+  setCorsHeaders();
+  JsonDocument doc;
+  doc["ok"] = true;
+  doc["ssid"] = settings.apSsid;
+  doc["ip"] = WiFi.softAPIP().toString();
+  doc["photos"] = countPhotos();
+  doc["freeBytes"] = LittleFS.totalBytes() - LittleFS.usedBytes();
+  doc["totalBytes"] = LittleFS.totalBytes();
+  doc["batteryPct"] = pmu.getBatteryPercent();
+  doc["filter"] = FILTER_NAMES[settings.filterIdx];
+  doc["filterIdx"] = settings.filterIdx;
+  doc["uptimeSec"] = millis() / 1000;
+  String out;
+  serializeJson(doc, out);
+  server.send(200, "application/json", out);
+}
+
+void handleListPhotos() {
+  setCorsHeaders();
+  JsonDocument doc;
+  JsonArray arr = doc.to<JsonArray>();
+  File dir = LittleFS.open(PHOTO_DIR);
+  if (dir && dir.isDirectory()) {
+    File f = dir.openNextFile();
+    while (f) {
+      String name = String(f.name());
+      int slash = name.lastIndexOf('/');
+      if (slash >= 0) name = name.substring(slash + 1);
+      if (name.endsWith(".jpg")) {
+        JsonObject o = arr.add<JsonObject>();
+        o["name"] = name;
+        o["size"] = f.size();
+      }
+      f = dir.openNextFile();
+    }
+  }
+  String out;
+  serializeJson(doc, out);
+  server.send(200, "application/json", out);
+}
+
+void handleGetPhoto() {
+  setCorsHeaders();
+  String name = server.arg("name");
+  if (name.isEmpty() || name.indexOf("..") >= 0) {
+    server.send(400, "application/json", "{"err":"bad name"}");
+    return;
+  }
+  String path = String(PHOTO_DIR) + "/" + name;
+  if (!LittleFS.exists(path)) {
+    server.send(404, "application/json", "{"err":"not found"}");
+    return;
+  }
+  File f = LittleFS.open(path, FILE_READ);
+  server.streamFile(f, "image/jpeg");
+  f.close();
+}
+
+void handleDeletePhoto() {
+  setCorsHeaders();
+  String name = server.arg("name");
+  if (name.isEmpty() || name.indexOf("..") >= 0) {
+    server.send(400, "application/json", "{"ok":false}");
+    return;
+  }
+  String path = String(PHOTO_DIR) + "/" + name;
+  bool removed = LittleFS.remove(path);
+  server.send(200, "application/json", removed ? "{"ok":true}" : "{"ok":false}");
+}
+
+void handleCapture() {
+  setCorsHeaders();
+  String name = capturePhotoToFlash();
+  if (name.isEmpty()) {
+    server.send(500, "application/json", "{"ok":false}");
+    return;
+  }
+  server.send(200, "application/json", String("{"ok":true,"name":"") + name + ""}");
+}
+
+void handleBurst() {
+  setCorsHeaders();
+  JsonDocument doc;
+  JsonArray saved = doc["files"].to<JsonArray>();
+  for (uint8_t i = 0; i < settings.burstCount; i++) {
+    String n = capturePhotoToFlash();
+    if (!n.isEmpty()) saved.add(n);
+    delay(180);
+  }
+  doc["ok"] = true;
+  doc["count"] = saved.size();
+  String out;
+  serializeJson(doc, out);
+  server.send(200, "application/json", out);
+}
+
+void handleFilter() {
+  setCorsHeaders();
+  if (server.hasArg("id")) {
+    settings.filterIdx = server.arg("id").toInt() % NUM_FILTERS;
+    applySensorFilter(settings.filterIdx);
+    saveSettings();
+    showToast(String("FILTER ") + FILTER_NAMES[settings.filterIdx], 800);
+  }
+  server.send(200, "application/json", String("{"ok":true,"filter":"") + FILTER_NAMES[settings.filterIdx] + ""}");
+}
+
+void handleSerialCommands() {
+  if (!Serial.available()) return;
+  String line = Serial.readStringUntil('\n');
+  line.trim();
+  if (!line.startsWith("{")) return;
+
+  JsonDocument req;
+  if (deserializeJson(req, line) != DeserializationError::Ok) {
+    Serial.println("{"err":"invalid_json"}");
+    return;
+  }
+
+  String cmd = req["cmd"] | "";
+  if (cmd == "get_config" || cmd == "status") {
+    JsonDocument res;
+    res["ok"] = true;
+    res["apSsid"] = settings.apSsid;
+    res["apPassword"] = settings.apPassword;
+    res["filterIdx"] = settings.filterIdx;
+    res["filter"] = FILTER_NAMES[settings.filterIdx];
+    res["jpegQuality"] = settings.jpegQuality;
+    res["burstCount"] = settings.burstCount;
+    res["timerSeconds"] = settings.timerSeconds;
+    res["maxPhotos"] = settings.maxPhotos;
+    res["photos"] = countPhotos();
+    res["freeBytes"] = LittleFS.totalBytes() - LittleFS.usedBytes();
+    res["batteryPct"] = pmu.getBatteryPercent();
+    serializeJson(res, Serial);
+    Serial.println();
+  } else if (cmd == "set_config") {
+    if (req["apSsid"].is<const char*>()) settings.apSsid = req["apSsid"].as<String>();
+    if (req["apPassword"].is<const char*>()) settings.apPassword = req["apPassword"].as<String>();
+    if (req["filterIdx"].is<int>()) settings.filterIdx = req["filterIdx"].as<int>() % NUM_FILTERS;
+    if (req["jpegQuality"].is<int>()) settings.jpegQuality = constrain(req["jpegQuality"].as<int>(), 4, 63);
+    if (req["burstCount"].is<int>()) settings.burstCount = constrain(req["burstCount"].as<int>(), 2, 8);
+    if (req["timerSeconds"].is<int>()) settings.timerSeconds = req["timerSeconds"].as<int>();
+    if (req["maxPhotos"].is<int>()) settings.maxPhotos = constrain(req["maxPhotos"].as<int>(), 10, 400);
+    applySensorFilter(settings.filterIdx);
+    saveSettings();
+    showToast("CONFIG SAVED", 1000);
+    Serial.println("{"ok":true,"event":"config_saved"}");
+  } else if (cmd == "snap") {
+    String n = capturePhotoToFlash();
+    Serial.printf("{"ok":%s,"name":"%s"}\n", n.isEmpty() ? "false" : "true", n.c_str());
+  } else if (cmd == "format_fs") {
+    LittleFS.format();
+    LittleFS.mkdir(PHOTO_DIR);
+    nextPhotoSeq = 1;
+    showToast("FS FORMATTED", 1000);
+    Serial.println("{"ok":true,"event":"fs_formatted"}");
+  } else if (cmd == "reboot") {
+    Serial.println("{"ok":true,"event":"rebooting"}");
+    delay(100);
+    ESP.restart();
+  }
+}
+
+void setup() {
+  Serial.begin(115200);
+  delay(200);
+  pinMode(BTN_SHUTTER_PIN, INPUT_PULLUP);
+  Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
+
+  loadSettings();
+  initPMU();
+
+  if (display.begin(SSD1306_SWITCHCAPVCC, OLED_I2C_ADDR)) {
+    display.clearDisplay();
+    display.setTextSize(1);
+    display.setTextColor(SSD1306_WHITE);
+    display.setCursor(16, 20);
+    display.println("POCKETCAM S3");
+    display.setCursor(22, 34);
+    display.println("BOOTING...");
+    display.display();
+  }
+
+  if (!LittleFS.begin(true)) {
+    Serial.println("{"err":"littlefs_mount_failed"}");
+  } else if (!LittleFS.exists(PHOTO_DIR)) {
+    LittleFS.mkdir(PHOTO_DIR);
+  }
+  scanNextPhotoSeq();
+
+  cameraReady = initCamera();
+
+  // Standalone SoftAP hotspot
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(settings.apSsid.c_str(), settings.apPassword.c_str(), AP_CHANNEL, 0, AP_MAX_CLIENTS);
+
+  server.on("/", HTTP_GET, []() { server.send_P(200, "text/html", POCKETCAM_INDEX_HTML); });
+  server.on("/stream", HTTP_GET, handleStream);
+  server.on("/api/status", HTTP_GET, handleStatus);
+  server.on("/api/photos", HTTP_GET, handleListPhotos);
+  server.on("/api/photo", HTTP_GET, handleGetPhoto);
+  server.on("/api/delete", HTTP_DELETE, handleDeletePhoto);
+  server.on("/api/capture", HTTP_POST, handleCapture);
+  server.on("/api/burst", HTTP_POST, handleBurst);
+  server.on("/api/filter", HTTP_GET, handleFilter);
+  server.onNotFound([]() {
+    if (server.method() == HTTP_OPTIONS) {
+      setCorsHeaders();
+      server.send(204);
+      return;
+    }
+    server.send(404, "text/plain", "Not found");
+  });
+  server.begin();
+
+  Serial.printf("{"ready":true,"ssid":"%s","ip":"%s","camera":%s}\n",
+                settings.apSsid.c_str(),
+                WiFi.softAPIP().toString().c_str(),
+                cameraReady ? "true" : "false");
+  showToast("READY! " + settings.apSsid, 1200);
+}
+
+void loop() {
+  server.handleClient();
+  handleSerialCommands();
+
+  // Button 1: BOOT (GPIO 0) — Short press = Snap, Long press = Burst
+  bool down = (digitalRead(BTN_SHUTTER_PIN) == LOW);
+  if (down && !shutterWasDown) {
+    shutterDownAt = millis();
+    shutterLongFired = false;
+  } else if (down && !shutterLongFired && (millis() - shutterDownAt >= BTN_LONG_PRESS_MS)) {
+    shutterLongFired = true;
+    for (uint8_t i = 0; i < settings.burstCount; i++) {
+      capturePhotoToFlash();
+      drawOled();
+      delay(160);
+    }
+  } else if (!down && shutterWasDown && !shutterLongFired) {
+    capturePhotoToFlash();
+  }
+  shutterWasDown = down;
+
+  // Button 2: AXP2101 PWR — Short press = Cycle Filter, Long press = Toggle Wi-Fi Screen
+  if (pmuIrqFlag) {
+    pmuIrqFlag = false;
+    pmu.getIrqStatus();
+    if (pmu.isPekeyShortPressIrq()) {
+      settings.filterIdx = (settings.filterIdx + 1) % NUM_FILTERS;
+      applySensorFilter(settings.filterIdx);
+      saveSettings();
+      showToast(String("FILTER ") + FILTER_NAMES[settings.filterIdx], 850);
+    }
+    if (pmu.isPekeyLongPressIrq()) {
+      showWifiScreen = !showWifiScreen;
+      showToast(showWifiScreen ? "WIFI INFO" : "VIEWFINDER", 700);
+    }
+    pmu.clearIrqStatus();
+  }
+
+  if (millis() - lastOledRefresh >= 250) {
+    lastOledRefresh = millis();
+    drawOled();
+  }
+}
