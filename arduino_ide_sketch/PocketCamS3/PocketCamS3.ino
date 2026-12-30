@@ -5,9 +5,9 @@
  *   - AXP2101 PMU power rail startup (ALDO1=1.5V, ALDO2=3.0V, ALDO4=3.0V)
  *   - OV2640 camera with real-time hardware effect filters (PSRAM enabled)
  *   - 128x64 SSD1306 OLED status, countdown, battery & Wi-Fi AP screen
- *   - Dual buttons: PWR (AXP2101) Shutter/Burst, BOOT (GPIO0) Filter/Wi-Fi info
+ *   - Dual buttons: PWR (AXP2101) Shutter Snap, BOOT (GPIO0) Filter/Wi-Fi info
  *   - LittleFS internal flash camera roll with automatic ring-buffer pruning
- *   - Standalone SoftAP Wi-Fi web server (192.168.4.1) with MJPEG stream & REST API
+ *   - Standalone SoftAP Wi-Fi web server (192.168.4.1) with non-blocking 240p preview & REST API
  *   - Live USB WebSerial JSON configuration console (update SSID/filter w/o reflash)
  */
 
@@ -23,7 +23,10 @@
 #include <Adafruit_SSD1306.h>
 #define XPOWERS_CHIP_AXP2101
 #include "XPowersLib.h"
+#include <time.h>
+#include <sys/time.h>
 #include "esp_camera.h"
+#include "img_converters.h"
 #include "camera_config.h"
 #include "web_ui.h"
 
@@ -53,6 +56,8 @@ const char* FILTER_SUBS[] = {"COOL!", "VIVID!", "WARM!", "MONO!", "NIGHT!"};
 const int NUM_FILTERS = 5;
 
 bool showWifiScreen = false;
+bool livePreviewActive = false;
+unsigned long lastPreviewReqMs = 0;
 volatile bool pmuIrqFlag = false;
 bool cameraReady = false;
 uint32_t nextPhotoSeq = 1;
@@ -144,35 +149,127 @@ void applySensorFilter(uint8_t idx) {
   s->set_lenc(s, 1);
   s->set_brightness(s, 1);
 
+  // IMPORTANT: OV2640 set_contrast() overwrites BPADDR 0x00, clearing special_effect bits!
+  // Always set saturation & contrast FIRST, then set_special_effect() LAST.
   switch (idx) {
     case 0: // CCD Cool
-      s->set_special_effect(s, 0);
       s->set_saturation(s, 0);
       s->set_contrast(s, 1);
+      s->set_special_effect(s, 0);
       break;
     case 1: // Y2K Vivid
-      s->set_special_effect(s, 0);
       s->set_saturation(s, 2);
       s->set_contrast(s, 1);
+      s->set_special_effect(s, 0);
       break;
     case 2: // VHS Warm / Sepia
-      s->set_special_effect(s, 3);
       s->set_saturation(s, -1);
       s->set_contrast(s, 0);
+      s->set_special_effect(s, 3);
       break;
-    case 3: // Hi-Con B&W
+    case 3: // Hi-Con B&W (also enforced in software during capturePhotoToFlash)
+      s->set_saturation(s, -2);
+      s->set_contrast(s, 0);
       s->set_special_effect(s, 2);
-      s->set_contrast(s, 2);
       break;
     case 4: // Night Green
-      s->set_special_effect(s, 4);
       s->set_brightness(s, 2);
-      s->set_contrast(s, 1);
+      s->set_contrast(s, 0);
+      s->set_special_effect(s, 4);
       break;
   }
   s->set_quality(s, settings.jpegQuality);
   s->set_vflip(s, settings.vflip ? 1 : 0);
   s->set_hmirror(s, settings.hmirror ? 1 : 0);
+}
+
+// Compact 3x5 quartz LCD bitmap font: indices 0..9 = digits, 10 = apostrophe, 11 = space
+const uint8_t QUARTZ_3X5[12][5] = {
+  {0b111, 0b101, 0b101, 0b101, 0b111}, // 0
+  {0b010, 0b110, 0b010, 0b010, 0b111}, // 1
+  {0b111, 0b001, 0b111, 0b100, 0b111}, // 2
+  {0b111, 0b001, 0b111, 0b001, 0b111}, // 3
+  {0b101, 0b101, 0b111, 0b001, 0b001}, // 4
+  {0b111, 0b100, 0b111, 0b001, 0b111}, // 5
+  {0b111, 0b100, 0b111, 0b101, 0b111}, // 6
+  {0b111, 0b001, 0b010, 0b010, 0b010}, // 7
+  {0b111, 0b101, 0b111, 0b101, 0b111}, // 8
+  {0b111, 0b101, 0b111, 0b001, 0b111}, // 9
+  {0b010, 0b010, 0b000, 0b000, 0b000}, // '
+  {0b000, 0b000, 0b000, 0b000, 0b000}  // space
+};
+
+void initBuildTime() {
+  const char* d = __DATE__; // e.g. "Dec 30 2026"
+  const char* months = "JanFebMarAprMayJunJulAugSepOctNovDec";
+  char monStr[4] = {d[0], d[1], d[2], 0};
+  const char* found = strstr(months, monStr);
+  int mon = found ? ((found - months) / 3) : 0;
+  int day = atoi(d + 4);
+  int year = atoi(d + 7);
+  struct tm t = {};
+  t.tm_year = year - 1900;
+  t.tm_mon = mon;
+  t.tm_mday = day;
+  t.tm_hour = 12;
+  time_t epoch = mktime(&t);
+  struct timeval tv = { .tv_sec = epoch, .tv_usec = 0 };
+  settimeofday(&tv, nullptr);
+}
+
+String getStampText() {
+  time_t now = time(nullptr);
+  struct tm* t = localtime(&now);
+  char buf[16];
+  snprintf(buf, sizeof(buf), "'%02d %02d %02d", (t->tm_year + 1900) % 100, t->tm_mon + 1, t->tm_mday);
+  return String(buf);
+}
+
+// Note: esp32-camera fmt2rgb888/fmt2jpg uses BGR byte order ([0]=B, [1]=G, [2]=R)
+void setPixelBgr(uint8_t* rgb, int w, int h, int x, int y, uint8_t r, uint8_t g, uint8_t b) {
+  if (x < 0 || y < 0 || x >= w || y >= h) return;
+  size_t off = ((size_t)y * w + x) * 3;
+  rgb[off] = b;
+  rgb[off + 1] = g;
+  rgb[off + 2] = r;
+}
+
+void drawDateStampBgr(uint8_t* rgb, int w, int h, const String& stamp) {
+  int scale = max(2, w / 160);
+  int charStep = 4 * scale;
+  int textW = (int)stamp.length() * charStep;
+  int startX = w - textW - scale * 4;
+  int startY = h - 5 * scale - scale * 4;
+  if (startX < 4) startX = 4;
+  if (startY < 4) startY = 4;
+  int sh = max(1, scale / 2);
+
+  for (int i = 0; i < (int)stamp.length(); i++) {
+    char c = stamp[i];
+    int glyph = 11;
+    if (c >= '0' && c <= '9') glyph = c - '0';
+    else if (c == '\'') glyph = 10;
+    int gx = startX + i * charStep;
+    for (int row = 0; row < 5; row++) {
+      uint8_t bits = QUARTZ_3X5[glyph][row];
+      for (int col = 0; col < 3; col++) {
+        if ((bits >> (2 - col)) & 1) {
+          // Subtle dark drop shadow
+          for (int dy = 0; dy < scale; dy++) {
+            for (int dx = 0; dx < scale; dx++) {
+              setPixelBgr(rgb, w, h, gx + col * scale + dx + sh, startY + row * scale + dy + sh, 12, 8, 6);
+            }
+          }
+          // Glowing quartz amber (#ff9d1c)
+          for (int dy = 0; dy < scale; dy++) {
+            for (int dx = 0; dx < scale; dx++) {
+              setPixelBgr(rgb, w, h, gx + col * scale + dx, startY + row * scale + dy, 255, 157, 28);
+            }
+          }
+        }
+      }
+    }
+  }
 }
 
 bool initPMU() {
@@ -323,15 +420,59 @@ String capturePhotoToFlash(uint16_t* outW = nullptr, uint16_t* outH = nullptr) {
     esp_camera_fb_return(fb);
     return "";
   }
-  out.write(fb->buf, fb->len);
-  out.close();
+
   uint16_t w = fb->width;
   uint16_t h = fb->height;
+  bool needBw = (settings.filterIdx == 3);
+  bool needStamp = settings.dateStamp;
+  bool wroteProcessed = false;
+
+  if ((needBw || needStamp) && psramFound()) {
+    size_t rgbLen = (size_t)w * h * 3;
+    uint8_t* rgb = (uint8_t*)ps_malloc(rgbLen);
+    if (rgb) {
+      if (fmt2rgb888(fb->buf, fb->len, PIXFORMAT_JPEG, rgb)) {
+        if (needBw) {
+          // True high-contrast monochrome (fixes OV2640 clones ignoring SDE B&W)
+          for (size_t p = 0; p < rgbLen; p += 3) {
+            int luma = (rgb[p + 2] * 77 + rgb[p + 1] * 150 + rgb[p] * 29) >> 8;
+            luma = constrain((int)((luma - 128) * 1.25f + 128), 0, 255);
+            rgb[p] = rgb[p + 1] = rgb[p + 2] = (uint8_t)luma;
+          }
+        }
+        if (needStamp) {
+          drawDateStampBgr(rgb, w, h, getStampText());
+        }
+        uint8_t* jpgOut = nullptr;
+        size_t jpgLen = 0;
+        int jpgQ = constrain(90 - (int)settings.jpegQuality * 2, 45, 82);
+        if (fmt2jpg(rgb, rgbLen, w, h, PIXFORMAT_RGB888, jpgQ, &jpgOut, &jpgLen) && jpgOut && jpgLen > 0) {
+          out.write(jpgOut, jpgLen);
+          free(jpgOut);
+          wroteProcessed = true;
+        }
+      }
+      free(rgb);
+    }
+  }
+
+  if (!wroteProcessed) {
+    out.write(fb->buf, fb->len);
+  }
+  out.close();
   esp_camera_fb_return(fb);
+
+  // If Live View (240p) is active, smoothly return sensor to QVGA
+  if (livePreviewActive && s) {
+    s->set_framesize(s, FRAMESIZE_QVGA);
+    s->set_quality(s, 18);
+  }
+
   String shortName = String(fname);
   shortName.replace(".jpg", "");
   showToast("SNAP!", shortName, 1100);
-  Serial.printf("{\"event\":\"snap\",\"name\":\"%s\",\"w\":%u,\"h\":%u}\n", fname, w, h);
+  Serial.printf("{\"event\":\"snap\",\"name\":\"%s\",\"w\":%u,\"h\":%u,\"stamped\":%s}\n",
+                fname, w, h, (wroteProcessed && needStamp) ? "true" : "false");
   return String(fname);
 }
 
@@ -423,23 +564,13 @@ bool serviceHardwareButtons() {
   bool snapped = false;
   unsigned long now = millis();
 
-  // Button 1: AXP2101 PWR — Short press = Snap photo, Long press = Burst
+  // Button 1: AXP2101 PWR — Short press = Snap photo
   if (pmuIrqFlag || digitalRead(PMU_IRQ_PIN) == LOW) {
     pmuIrqFlag = false;
     pmu.getIrqStatus();
     if (pmu.isPekeyShortPressIrq()) {
       Serial.println("{\"event\":\"btn\",\"id\":\"pwr_short\"}");
       capturePhotoToFlash();
-      snapped = true;
-    }
-    if (pmu.isPekeyLongPressIrq()) {
-      Serial.println("{\"event\":\"btn\",\"id\":\"pwr_long\"}");
-      for (uint8_t i = 0; i < settings.burstCount; i++) {
-        capturePhotoToFlash();
-        showToast("BURST", String(i + 1) + " OF " + String(settings.burstCount), 900);
-        drawOled();
-        delay(160);
-      }
       snapped = true;
     }
     pmu.clearIrqStatus();
@@ -470,56 +601,52 @@ bool serviceHardwareButtons() {
   return snapped;
 }
 
-void handleSerialCommands();
-
-void handleStream() {
+void handleLiveToggle() {
   setCorsHeaders();
-  WiFiClient client = server.client();
-  client.setNoDelay(true);
-
-  // Default stream is fast 240p (QVGA 320x240, exact 4:3); optional ?res=vga gives 480p
-  bool highRes = (server.arg("res") == "vga");
-  framesize_t streamSize = highRes ? FRAMESIZE_VGA : FRAMESIZE_QVGA;
-  int streamQual = highRes ? 14 : 18;
-
+  bool enable = (server.arg("on") == "1");
+  livePreviewActive = enable;
+  lastPreviewReqMs = millis();
   sensor_t* s = esp_camera_sensor_get();
   if (s) {
-    s->set_framesize(s, streamSize);
-    s->set_quality(s, streamQual);
+    if (enable) {
+      // Always 240p (QVGA 320x240, exact 4:3) for lightweight non-blocking preview
+      s->set_framesize(s, FRAMESIZE_QVGA);
+      s->set_quality(s, 18);
+    } else {
+      s->set_framesize(s, getStillFrameSize());
+      s->set_quality(s, settings.jpegQuality);
+    }
     flushCameraFrames(1);
   }
+  server.send(200, "application/json", enable ? "{\"ok\":true,\"live\":true}" : "{\"ok\":true,\"live\":false}");
+}
 
-  String hdr = "HTTP/1.1 200 OK\r\nContent-Type: multipart/x-mixed-replace; boundary=frame\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\n\r\n";
-  client.print(hdr);
-
-  while (client.connected()) {
-    handleSerialCommands();
-    bool didSnap = serviceHardwareButtons();
-    if (didSnap && s) {
-      s->set_framesize(s, streamSize);
-      s->set_quality(s, streamQual);
-      flushCameraFrames(1);
-    }
-    if (millis() - lastOledRefresh >= 250) {
-      lastOledRefresh = millis();
-      drawOled();
-    }
-
-    camera_fb_t* fb = esp_camera_fb_get();
-    if (!fb) break;
-    size_t hdrWritten = client.printf("--frame\r\nContent-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n", fb->len);
-    size_t bodyWritten = client.write(fb->buf, fb->len);
-    size_t tailWritten = client.print("\r\n");
-    esp_camera_fb_return(fb);
-    if (hdrWritten == 0 || bodyWritten != fb->len || tailWritten == 0) break;
-    delay(25);
+// Non-blocking single-frame 240p JPEG endpoint (replaces infinite MJPEG loop so board never freezes)
+void handlePreviewFrame() {
+  setCorsHeaders();
+  if (!cameraReady) {
+    server.send(503, "application/json", "{\"err\":\"camera_not_ready\"}");
+    return;
   }
-
-  // Restore full still resolution when the viewer disconnects
-  if (s) {
-    s->set_framesize(s, getStillFrameSize());
-    s->set_quality(s, settings.jpegQuality);
+  lastPreviewReqMs = millis();
+  sensor_t* s = esp_camera_sensor_get();
+  if (s && s->status.framesize != FRAMESIZE_QVGA) {
+    livePreviewActive = true;
+    s->set_framesize(s, FRAMESIZE_QVGA);
+    s->set_quality(s, 18);
+    flushCameraFrames(1);
   }
+  camera_fb_t* fb = esp_camera_fb_get();
+  if (!fb) {
+    server.send(500, "application/json", "{\"err\":\"capture_failed\"}");
+    return;
+  }
+  server.sendHeader("Cache-Control", "no-store");
+  server.sendHeader("Connection", "close");
+  server.setContentLength(fb->len);
+  server.send(200, "image/jpeg", "");
+  server.client().write(fb->buf, fb->len);
+  esp_camera_fb_return(fb);
 }
 
 void handleStatus() {
@@ -535,8 +662,10 @@ void handleStatus() {
   doc["filter"] = FILTER_NAMES[settings.filterIdx];
   doc["filterIdx"] = settings.filterIdx;
   doc["exposureEv"] = settings.exposureEv;
+  doc["dateStamp"] = settings.dateStamp;
   doc["vflip"] = settings.vflip;
   doc["hmirror"] = settings.hmirror;
+  doc["live"] = livePreviewActive;
   doc["uptimeSec"] = millis() / 1000;
   String out;
   serializeJson(doc, out);
@@ -609,20 +738,31 @@ void handleCapture() {
   server.send(200, "application/json", buf);
 }
 
-void handleBurst() {
+void handleStamp() {
   setCorsHeaders();
-  JsonDocument doc;
-  JsonArray saved = doc["files"].to<JsonArray>();
-  for (uint8_t i = 0; i < settings.burstCount; i++) {
-    String n = capturePhotoToFlash();
-    if (!n.isEmpty()) saved.add(n);
-    delay(180);
+  if (server.hasArg("on")) {
+    settings.dateStamp = (server.arg("on").toInt() != 0);
+    saveSettings();
+    showToast("STAMP", settings.dateStamp ? "ON!" : "OFF", 850);
   }
-  doc["ok"] = true;
-  doc["count"] = saved.size();
-  String out;
-  serializeJson(doc, out);
-  server.send(200, "application/json", out);
+  server.send(200, "application/json", settings.dateStamp ? "{\"ok\":true,\"dateStamp\":true}" : "{\"ok\":true,\"dateStamp\":false}");
+}
+
+void handleSetTime() {
+  setCorsHeaders();
+  if (server.hasArg("y") && server.hasArg("m") && server.hasArg("d")) {
+    struct tm t = {};
+    t.tm_year = constrain(server.arg("y").toInt() - 1900, 100, 200);
+    t.tm_mon = constrain(server.arg("m").toInt() - 1, 0, 11);
+    t.tm_mday = constrain(server.arg("d").toInt(), 1, 31);
+    t.tm_hour = constrain(server.arg("h").toInt(), 0, 23);
+    t.tm_min = constrain(server.arg("min").toInt(), 0, 59);
+    t.tm_sec = constrain(server.arg("s").toInt(), 0, 59);
+    time_t epoch = mktime(&t);
+    struct timeval tv = { .tv_sec = epoch, .tv_usec = 0 };
+    settimeofday(&tv, nullptr);
+  }
+  server.send(200, "application/json", String("{\"ok\":true,\"stamp\":\"") + getStampText() + "\"}");
 }
 
 void handleFilter() {
@@ -738,6 +878,7 @@ void setup() {
   pinMode(BTN_FILTER_PIN, INPUT_PULLUP);
   Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
 
+  initBuildTime();
   loadSettings();
   bool pmuOk = initPMU();
   Serial.printf("{\"boot\":\"pmu\",\"ok\":%s}\n", pmuOk ? "true" : "false");
@@ -770,16 +911,19 @@ void setup() {
   WiFi.softAP(settings.apSsid.c_str(), settings.apPassword.c_str(), AP_CHANNEL, 0, AP_MAX_CLIENTS);
 
   server.on("/", HTTP_GET, []() { server.send_P(200, "text/html", POCKETCAM_INDEX_HTML); });
-  server.on("/stream", HTTP_GET, handleStream);
+  server.on("/stream", HTTP_GET, handlePreviewFrame);
+  server.on("/api/preview", HTTP_GET, handlePreviewFrame);
+  server.on("/api/live", HTTP_GET, handleLiveToggle);
   server.on("/api/status", HTTP_GET, handleStatus);
   server.on("/api/photos", HTTP_GET, handleListPhotos);
   server.on("/api/photo", HTTP_GET, handleGetPhoto);
   server.on("/api/delete", HTTP_DELETE, handleDeletePhoto);
   server.on("/api/capture", HTTP_POST, handleCapture);
-  server.on("/api/burst", HTTP_POST, handleBurst);
   server.on("/api/filter", HTTP_GET, handleFilter);
   server.on("/api/exposure", HTTP_GET, handleExposure);
   server.on("/api/orient", HTTP_GET, handleOrient);
+  server.on("/api/stamp", HTTP_GET, handleStamp);
+  server.on("/api/time", HTTP_GET, handleSetTime);
   server.onNotFound([]() {
     if (server.method() == HTTP_OPTIONS) {
       setCorsHeaders();
@@ -809,6 +953,16 @@ void loop() {
   handleSerialCommands();
 
   serviceHardwareButtons();
+
+  // Auto-release 240p live preview back to still resolution after 12s idle
+  if (livePreviewActive && (millis() - lastPreviewReqMs > 12000)) {
+    livePreviewActive = false;
+    sensor_t* s = esp_camera_sensor_get();
+    if (s) {
+      s->set_framesize(s, getStillFrameSize());
+      s->set_quality(s, settings.jpegQuality);
+    }
+  }
 
   if (millis() - lastOledRefresh >= 250) {
     lastOledRefresh = millis();

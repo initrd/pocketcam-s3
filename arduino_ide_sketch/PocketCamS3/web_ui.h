@@ -100,7 +100,6 @@ static const char POCKETCAM_INDEX_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
 
     <div class="row">
       <button class="snap" id="btnSnap">SNAP!</button>
-      <button class="burst" id="btnBurst">Burst</button>
       <button class="recbtn" id="btnRec">REC</button>
     </div>
 
@@ -113,8 +112,7 @@ static const char POCKETCAM_INDEX_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
 
     <div class="row">
       <button class="sm tool" id="btnLiveToggle">Start Live</button>
-      <button class="sm tool" id="btnStreamRes">240p</button>
-      <button class="sm tool on" id="btnRot">Rot: 180°</button>
+      <button class="sm tool" id="btnRot">Rot: 0°</button>
       <button class="sm tool" id="btnFlip">Flip 180°</button>
       <button class="sm tool on" id="btnStamp">Stamp: ON</button>
     </div>
@@ -127,7 +125,7 @@ static const char POCKETCAM_INDEX_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
     <button class="sm" id="btnRefresh">Refresh</button>
   </div>
   <div class="grid" id="grid"></div>
-  <div class="hint">Hardware: PWR = Snap / Burst &middot; BOOT = Filter / Wi-Fi</div>
+  <div class="hint">Hardware: PWR = Snap &middot; BOOT = Filter / Wi-Fi</div>
 </div>
 <script>
 const FILTERS=[
@@ -137,10 +135,11 @@ const FILTERS=[
   {id:3,name:'B&W',vibe:'Zine mono',css:'grayscale(1) contrast(1.28)'},
   {id:4,name:'NIGHT',vibe:'Glow green',css:'grayscale(1) sepia(1) hue-rotate(68deg) saturate(3) contrast(1.2)'}
 ];
-let curFilter=0,curEv=1,vflip=1,hmirror=1,stampOn=true,streamRes='qvga',viewRot=180,streamOn=false,latestPhotoUrl='';
+let curFilter=0,curEv=1,vflip=1,hmirror=1,stampOn=true,viewRot=0,streamOn=false,latestPhotoUrl='';
+let liveAbort=null,liveLoopId=0,liveObjUrl=null;
 let recorder=null,recChunks=[],recTimer=null,recStarted=0,recMime='video/webm',recExt='webm',busy=false;
 try{
-  const saved=localStorage.getItem('pcam_rot_v2');
+  const saved=localStorage.getItem('pcam_rot_v3');
   if(saved!==null){const p=parseInt(saved,10);if([0,90,180,270].includes(p))viewRot=p;}
 }catch{}
 const live=document.getElementById('live'),vfBox=document.getElementById('vfBox'),vfIdle=document.getElementById('vfIdle'),msg=document.getElementById('msg');
@@ -155,39 +154,74 @@ function updateStreamUI(){
   liveBtn.textContent=streamOn?'Stop Live':'Start Live';
   liveBtn.classList.toggle('on',streamOn);
   vfIdle.classList.toggle('hidden',streamOn);
+  tickStamp();
 }
-function startStream(){
-  if(busy||!streamOn)return;
-  live.src='/stream?res='+streamRes+'&t='+Date.now();
-  updateStreamUI();
+function revokeLiveObj(){
+  if(liveObjUrl){URL.revokeObjectURL(liveObjUrl);liveObjUrl=null;}
 }
-function stopStream(restoreLastPhoto){
-  live.removeAttribute('src');
-  if(restoreLastPhoto&&latestPhotoUrl){
-    live.src=latestPhotoUrl;
+async function pollLiveLoop(myId){
+  while(streamOn&&myId===liveLoopId&&!busy){
+    try{
+      liveAbort=new AbortController();
+      const r=await fetch('/api/preview?t='+Date.now(),{signal:liveAbort.signal,cache:'no-store'});
+      if(!r.ok)break;
+      const blob=await r.blob();
+      if(!streamOn||myId!==liveLoopId)break;
+      const nextUrl=URL.createObjectURL(blob);
+      const oldUrl=liveObjUrl;
+      liveObjUrl=nextUrl;
+      live.src=nextUrl;
+      if(oldUrl)URL.revokeObjectURL(oldUrl);
+    }catch(err){
+      if(err&&err.name==='AbortError')break;
+      await sleep(300);
+    }
+    await sleep(180);
   }
-  updateStreamUI();
 }
-function setStreamActive(on){
+async function setStreamActive(on){
   if(!on&&recorder){msg.textContent='Tap STOP recording first!';return;}
+  if(on===streamOn)return;
   streamOn=on;
+  liveLoopId++;
+  const myId=liveLoopId;
+  if(liveAbort){liveAbort.abort();liveAbort=null;}
   if(on){
-    msg.textContent='Starting '+(streamRes==='qvga'?'240p':'480p')+' live view...';
-    startStream();
+    updateStreamUI();
+    msg.textContent='Starting 240p live view...';
+    await fetch('/api/live?on=1').catch(()=>{});
+    if(streamOn&&myId===liveLoopId){
+      msg.textContent='Live 240p view active!';
+      pollLiveLoop(myId);
+    }
   }else{
-    stopStream(true);
-    msg.textContent='Live view paused — camera is snappy!';
+    revokeLiveObj();
+    if(latestPhotoUrl){live.src=latestPhotoUrl;}else{live.removeAttribute('src');}
+    updateStreamUI();
+    await fetch('/api/live?on=0').catch(()=>{});
+    msg.textContent='Live view stopped — camera ready!';
   }
 }
 async function withPausedStream(fn){
   if(recorder){msg.textContent='Tap STOP before changing settings!';return;}
   if(!streamOn){return await fn();}
   busy=true;
-  live.removeAttribute('src');
-  await sleep(140);
+  if(liveAbort){liveAbort.abort();liveAbort=null;}
+  liveLoopId++;
+  const myId=liveLoopId;
+  await sleep(60);
   try{return await fn();}
-  finally{busy=false;startStream();}
+  finally{
+    busy=false;
+    if(streamOn){
+      await fetch('/api/live?on=1').catch(()=>{});
+      if(streamOn&&myId===liveLoopId)pollLiveLoop(myId);
+    }
+  }
 }
+document.addEventListener('visibilitychange',()=>{
+  if(document.hidden&&streamOn&&!recorder){setStreamActive(false);}
+});
 function applyRotationUI(){
   const sideways=(viewRot===90||viewRot===270);
   vfBox.classList.toggle('portrait',sideways);
@@ -204,7 +238,8 @@ function applyRotationUI(){
 function tickStamp(){
   const d=new Date();
   const s="'"+String(d.getFullYear()).slice(-2)+" "+String(d.getMonth()+1).padStart(2,'0')+" "+String(d.getDate()).padStart(2,'0');
-  document.getElementById('stampTxt').textContent=stampOn?s:'';
+  // Overlay live date only during Live View (saved stills have the real stamp burned into the JPEG!)
+  document.getElementById('stampTxt').textContent=(stampOn&&streamOn)?s:'';
 }
 tickStamp();setInterval(tickStamp,1000);
 
@@ -231,7 +266,8 @@ function renderEvButtons(){
 }
 async function setFilter(idx,sync){
   curFilter=idx;
-  live.style.filter=FILTERS[idx].css;
+  // Saved stills already carry hardware/software filter; only preview filter during Live View
+  live.style.filter=streamOn?FILTERS[idx].css:'none';
   renderFilterButtons();
   if(sync!==false){
     await withPausedStream(async()=>{
@@ -250,21 +286,9 @@ async function setEv(ev){
 }
 liveBtn.onclick=()=>setStreamActive(!streamOn);
 document.getElementById('btnStartOverlay').onclick=()=>setStreamActive(true);
-document.getElementById('btnStreamRes').onclick=e=>{
-  streamRes=streamRes==='qvga'?'vga':'qvga';
-  e.target.textContent=streamRes==='qvga'?'240p':'480p';
-  e.target.classList.toggle('on',streamRes==='vga');
-  if(streamOn){
-    live.removeAttribute('src');
-    msg.textContent=streamRes==='qvga'?'Fast 240p live view!':'Crisp 480p live view!';
-    setTimeout(startStream,120);
-  }else{
-    msg.textContent='Live quality set to '+(streamRes==='qvga'?'240p':'480p')+'!';
-  }
-};
 document.getElementById('btnRot').onclick=()=>{
   viewRot=(viewRot+90)%360;
-  try{localStorage.setItem('pcam_rot_v2',String(viewRot));}catch{}
+  try{localStorage.setItem('pcam_rot_v3',String(viewRot));}catch{}
   applyRotationUI();
   msg.textContent='Turned view to '+viewRot+'°!';
 };
@@ -273,14 +297,18 @@ document.getElementById('btnFlip').onclick=async()=>{
   hmirror=hmirror?0:1;
   await withPausedStream(async()=>{
     await fetch('/api/orient?vflip='+vflip+'&hmirror='+hmirror).catch(()=>{});
-    msg.textContent='Sensor flipped 180°! ('+(vflip?'inverted':'normal')+')';
+    msg.textContent='Sensor flipped 180°!';
   });
 };
-document.getElementById('btnStamp').onclick=e=>{
+document.getElementById('btnStamp').onclick=async e=>{
   stampOn=!stampOn;
   e.target.textContent='Stamp: '+(stampOn?'ON':'OFF');
   e.target.classList.toggle('on',stampOn);
   tickStamp();
+  await withPausedStream(async()=>{
+    await fetch('/api/stamp?on='+(stampOn?1:0)).catch(()=>{});
+    msg.textContent=stampOn?'Date stamp ON (burned into shots!)':'Date stamp OFF';
+  });
 };
 document.getElementById('btnSnap').onclick=async e=>{
   e.target.disabled=true;
@@ -292,19 +320,6 @@ document.getElementById('btnSnap').onclick=async e=>{
       msg.textContent=j.ok?('Nice! Saved '+j.name+(j.w?' ('+j.w+'×'+j.h+')':'')):'Oops! Try snapping again';
       await loadRoll();await loadStatus();
     }catch{msg.textContent='Oops! Camera busy, try again';}
-  });
-  e.target.disabled=false;
-};
-document.getElementById('btnBurst').onclick=async e=>{
-  e.target.disabled=true;
-  triggerFlash();
-  msg.textContent='Snap snap snap! Bursting...';
-  await withPausedStream(async()=>{
-    try{
-      const j=await (await fetch('/api/burst',{method:'POST'})).json();
-      msg.textContent=j.ok?('Whoa! Burst saved ('+j.count+' pics)!'):'Oops! Burst missed';
-      await loadRoll();await loadStatus();
-    }catch{msg.textContent='Burst error, try again!';}
   });
   e.target.disabled=false;
 };
@@ -341,8 +356,8 @@ document.getElementById('btnRec').onclick=e=>{
   const c=document.createElement('canvas');
   if(!c.captureStream){msg.textContent='Video recording unsupported here :(';return;}
   const sideways=(viewRot===90||viewRot===270);
-  c.width=sideways?480:640;
-  c.height=sideways?640:480;
+  c.width=sideways?240:320;
+  c.height=sideways?320:240;
   const ctx=c.getContext('2d');
   recChunks=[];
   recMime=picked.mime||'video/webm';
@@ -355,19 +370,21 @@ document.getElementById('btnRec').onclick=e=>{
     ctx.translate(c.width/2,c.height/2);
     ctx.rotate(viewRot*Math.PI/180);
     ctx.filter=FILTERS[curFilter].css;
-    ctx.drawImage(live,-320,-240,640,480);
+    ctx.drawImage(live,-160,-120,320,240);
     ctx.restore();
     ctx.filter='none';
     if(stampOn){
-      ctx.font='bold 24px monospace';
+      ctx.font='bold 14px monospace';
       ctx.fillStyle='#ff9d1c';
       ctx.textAlign='right';
-      ctx.fillText(document.getElementById('stampTxt').textContent,c.width-18,c.height-18);
+      const d=new Date();
+      const s="'"+String(d.getFullYear()).slice(-2)+" "+String(d.getMonth()+1).padStart(2,'0')+" "+String(d.getDate()).padStart(2,'0');
+      ctx.fillText(s,c.width-10,c.height-10);
     }
     requestAnimationFrame(draw);
   };
   try{
-    const stream=c.captureStream(12);
+    const stream=c.captureStream(10);
     recorder=picked.mime?new MediaRecorder(stream,{mimeType:picked.mime}):new MediaRecorder(stream);
   }catch(err){
     recorder=null;
@@ -392,12 +409,17 @@ document.getElementById('btnRec').onclick=e=>{
   recTimer=setInterval(()=>{
     recTxt.textContent='REC '+fmtElapsed(Math.floor((Date.now()-recStarted)/1000));
   },500);
-  msg.textContent='Action! Recording '+recExt.toUpperCase()+'...';
+  msg.textContent='Action! Recording 240p '+recExt.toUpperCase()+'...';
   draw();
 };
 document.getElementById('btnRefresh').onclick=()=>{
   withPausedStream(async()=>{await loadRoll();await loadStatus();msg.textContent='Roll refreshed!';});
 };
+async function syncTime(){
+  const d=new Date();
+  const q='y='+d.getFullYear()+'&m='+(d.getMonth()+1)+'&d='+d.getDate()+'&h='+d.getHours()+'&min='+d.getMinutes()+'&s='+d.getSeconds();
+  await fetch('/api/time?'+q).catch(()=>{});
+}
 async function loadStatus(){
   try{
     const j=await (await fetch('/api/status')).json();
@@ -405,9 +427,14 @@ async function loadStatus(){
     curEv=typeof j.exposureEv==='number'?j.exposureEv:curEv;
     vflip=j.vflip?1:0;
     hmirror=j.hmirror?1:0;
-    live.style.filter=FILTERS[curFilter].css;
+    stampOn=j.dateStamp!==false;
+    const sb=document.getElementById('btnStamp');
+    sb.textContent='Stamp: '+(stampOn?'ON':'OFF');
+    sb.classList.toggle('on',stampOn);
+    live.style.filter=streamOn?FILTERS[curFilter].css:'none';
     renderFilterButtons();
     renderEvButtons();
+    tickStamp();
     document.getElementById('statusTxt').textContent=j.photos+' pics · '+j.batteryPct+'%';
   }catch{document.getElementById('statusTxt').textContent='Offline';}
 }
@@ -422,7 +449,7 @@ async function loadRoll(){
     }
     const newest=list.slice().reverse();
     latestPhotoUrl='/api/photo?name='+encodeURIComponent(newest[0].name);
-    if(!streamOn){live.src=latestPhotoUrl;}
+    if(!streamOn){live.src=latestPhotoUrl;live.style.filter='none';}
     newest.forEach(item=>{
       const d=document.createElement('div');d.className='card';
       const label=item.name.replace('.jpg','');
@@ -444,6 +471,7 @@ renderEvButtons();
 applyRotationUI();
 updateStreamUI();
 (async()=>{
+  await syncTime();
   await loadStatus();
   await loadRoll();
 })();

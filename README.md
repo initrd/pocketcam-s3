@@ -36,5 +36,5 @@ Open **PocketCam S3 Studio → Flasher → Live Serial Console** at `115200` bau
 ```
 
 ## Physical Two-Button Controls
-- **PWR (AXP2101)**: Short press = Snap photo · Long press = Rapid burst
+- **PWR (AXP2101)**: Short press = Snap photo
 - **BOOT (GPIO 0)**: Short press = Cycle Y2K filter · Long press = Toggle Wi-Fi Hotspot Info on OLED
