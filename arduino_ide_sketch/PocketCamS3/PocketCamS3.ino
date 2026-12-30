@@ -5,7 +5,7 @@
  *   - AXP2101 PMU power rail startup (ALDO1=1.5V, ALDO2=3.0V, ALDO4=3.0V)
  *   - OV2640 camera with real-time hardware effect filters (PSRAM enabled)
  *   - 128x64 SSD1306 OLED status, countdown, battery & Wi-Fi AP screen
- *   - Dual buttons: BOOT (GPIO0) Shutter/Burst, PWR (AXP2101) Filter/Wi-Fi info
+ *   - Dual buttons: PWR (AXP2101) Shutter/Burst, BOOT (GPIO0) Filter/Wi-Fi info
  *   - LittleFS internal flash camera roll with automatic ring-buffer pruning
  *   - Standalone SoftAP Wi-Fi web server (192.168.4.1) with MJPEG stream & REST API
  *   - Live USB WebSerial JSON configuration console (update SSID/filter w/o reflash)
@@ -49,17 +49,20 @@ struct RuntimeSettings {
 RuntimeSettings settings;
 
 const char* FILTER_NAMES[] = {"CCD", "VVD", "VHS", "B&W", "NGT"};
+const char* FILTER_SUBS[] = {"COOL!", "VIVID!", "WARM!", "MONO!", "NIGHT!"};
 const int NUM_FILTERS = 5;
 
 bool showWifiScreen = false;
 volatile bool pmuIrqFlag = false;
 bool cameraReady = false;
 uint32_t nextPhotoSeq = 1;
-unsigned long shutterDownAt = 0;
-bool shutterWasDown = false;
-bool shutterLongFired = false;
+unsigned long bootDownAt = 0;
+unsigned long bootLastEdge = 0;
+bool bootWasDown = false;
+bool bootLongFired = false;
 unsigned long lastOledRefresh = 0;
-String oledToast = "";
+String oledToastTitle = "";
+String oledToastSub = "";
 unsigned long oledToastUntil = 0;
 
 void IRAM_ATTR onPmuIrq() {
@@ -72,8 +75,9 @@ void setCorsHeaders() {
   server.sendHeader("Access-Control-Allow-Headers", "Content-Type");
 }
 
-void showToast(const String& text, uint32_t ms = 1200) {
-  oledToast = text;
+void showToast(const String& title, const String& sub = "", uint32_t ms = 1100) {
+  oledToastTitle = title;
+  oledToastSub = sub;
   oledToastUntil = millis() + ms;
 }
 
@@ -291,7 +295,7 @@ String capturePhotoToFlash(uint16_t* outW = nullptr, uint16_t* outH = nullptr) {
   if (!cameraReady) return "";
   pruneOldestIfNeeded();
 
-  // Always enforce the exact same 4:3 still resolution & quality for BOOT and web captures
+  // Always enforce the exact same 4:3 still resolution & quality for PWR and web captures
   sensor_t* s = esp_camera_sensor_get();
   if (s) {
     framesize_t target = getStillFrameSize();
@@ -302,6 +306,10 @@ String capturePhotoToFlash(uint16_t* outW = nullptr, uint16_t* outH = nullptr) {
   }
 
   camera_fb_t* fb = esp_camera_fb_get();
+  if (!fb) {
+    delay(35);
+    fb = esp_camera_fb_get();
+  }
   if (!fb) return "";
   if (outW) *outW = fb->width;
   if (outH) *outH = fb->height;
@@ -320,9 +328,31 @@ String capturePhotoToFlash(uint16_t* outW = nullptr, uint16_t* outH = nullptr) {
   uint16_t w = fb->width;
   uint16_t h = fb->height;
   esp_camera_fb_return(fb);
-  showToast(String("SNAP ") + fname, 1100);
+  String shortName = String(fname);
+  shortName.replace(".jpg", "");
+  showToast("SNAP!", shortName, 1100);
   Serial.printf("{\"event\":\"snap\",\"name\":\"%s\",\"w\":%u,\"h\":%u}\n", fname, w, h);
   return String(fname);
+}
+
+void drawCenteredText(const String& txt, int y, uint8_t size) {
+  display.setTextSize(size);
+  int charW = 6 * size;
+  int x = (OLED_WIDTH - (int)txt.length() * charW) / 2;
+  if (x < 0) x = 0;
+  display.setCursor(x, y);
+  display.print(txt);
+}
+
+void drawOledBrackets() {
+  display.drawLine(6, 16, 16, 16, SSD1306_WHITE);
+  display.drawLine(6, 16, 6, 26, SSD1306_WHITE);
+  display.drawLine(112, 16, 122, 16, SSD1306_WHITE);
+  display.drawLine(122, 16, 122, 26, SSD1306_WHITE);
+  display.drawLine(6, 48, 16, 48, SSD1306_WHITE);
+  display.drawLine(6, 38, 6, 48, SSD1306_WHITE);
+  display.drawLine(112, 48, 122, 48, SSD1306_WHITE);
+  display.drawLine(122, 38, 122, 48, SSD1306_WHITE);
 }
 
 void drawOled() {
@@ -332,17 +362,7 @@ void drawOled() {
   int batt = pmu.getBatteryPercent();
   if (batt < 0 || batt > 100) batt = 100;
 
-  if (millis() < oledToastUntil && !oledToast.isEmpty()) {
-    display.fillRect(0, 0, 128, 64, SSD1306_WHITE);
-    display.setTextColor(SSD1306_BLACK);
-    display.setTextSize(1);
-    display.setCursor(8, 28);
-    display.print(oledToast);
-    display.display();
-    return;
-  }
-
-  // Top bar
+  // Shared top bar (identical on standby & feedback/filter screens)
   display.setTextSize(1);
   display.setCursor(0, 0);
   display.print(showWifiScreen ? "WIFI AP" : FILTER_NAMES[settings.filterIdx]);
@@ -353,6 +373,20 @@ void drawOled() {
   display.print(batt);
   display.print("%");
   display.drawLine(0, 10, 128, 10, SSD1306_WHITE);
+
+  if (millis() < oledToastUntil && !oledToastTitle.isEmpty()) {
+    // Match standby screen style with big bold centered label inside corner brackets
+    drawOledBrackets();
+    drawCenteredText(oledToastTitle, oledToastSub.isEmpty() ? 25 : 20, 2);
+    if (!oledToastSub.isEmpty()) {
+      drawCenteredText(oledToastSub, 39, 1);
+    }
+    display.setTextSize(1);
+    display.setCursor(0, 56);
+    display.print("PWR:SNAP  BOOT:FLTR");
+    display.display();
+    return;
+  }
 
   if (showWifiScreen) {
     display.setCursor(0, 16);
@@ -367,15 +401,7 @@ void drawOled() {
     display.print("CLNT: ");
     display.print(WiFi.softAPgetStationNum());
   } else {
-    // Retro viewfinder corner reticle
-    display.drawLine(6, 16, 16, 16, SSD1306_WHITE);
-    display.drawLine(6, 16, 6, 26, SSD1306_WHITE);
-    display.drawLine(112, 16, 122, 16, SSD1306_WHITE);
-    display.drawLine(122, 16, 122, 26, SSD1306_WHITE);
-    display.drawLine(6, 48, 16, 48, SSD1306_WHITE);
-    display.drawLine(6, 38, 6, 48, SSD1306_WHITE);
-    display.drawLine(112, 48, 122, 48, SSD1306_WHITE);
-    display.drawLine(122, 38, 122, 48, SSD1306_WHITE);
+    drawOledBrackets();
 
     display.setTextSize(2);
     display.setCursor(28, 24);
@@ -388,45 +414,60 @@ void drawOled() {
     display.print("SHOT");
 
     display.setCursor(0, 56);
-    display.print("BOOT:SNAP  PWR:FLTR");
+    display.print("PWR:SNAP  BOOT:FLTR");
   }
   display.display();
 }
 
-void serviceHardwareButtons() {
-  // Button 1: BOOT (GPIO 0) — Short press = Snap, Long press = Burst
-  bool down = (digitalRead(BTN_SHUTTER_PIN) == LOW);
-  if (down && !shutterWasDown) {
-    shutterDownAt = millis();
-    shutterLongFired = false;
-  } else if (down && !shutterLongFired && (millis() - shutterDownAt >= BTN_LONG_PRESS_MS)) {
-    shutterLongFired = true;
-    for (uint8_t i = 0; i < settings.burstCount; i++) {
-      capturePhotoToFlash();
-      drawOled();
-      delay(160);
-    }
-  } else if (!down && shutterWasDown && !shutterLongFired) {
-    capturePhotoToFlash();
-  }
-  shutterWasDown = down;
+bool serviceHardwareButtons() {
+  bool snapped = false;
+  unsigned long now = millis();
 
-  // Button 2: AXP2101 PWR — Short press = Cycle Filter, Long press = Toggle Wi-Fi Screen
-  if (pmuIrqFlag) {
+  // Button 1: AXP2101 PWR — Short press = Snap photo, Long press = Burst
+  if (pmuIrqFlag || digitalRead(PMU_IRQ_PIN) == LOW) {
     pmuIrqFlag = false;
     pmu.getIrqStatus();
     if (pmu.isPekeyShortPressIrq()) {
-      settings.filterIdx = (settings.filterIdx + 1) % NUM_FILTERS;
-      applySensorFilter(settings.filterIdx);
-      saveSettings();
-      showToast(String("FILTER ") + FILTER_NAMES[settings.filterIdx], 850);
+      Serial.println("{\"event\":\"btn\",\"id\":\"pwr_short\"}");
+      capturePhotoToFlash();
+      snapped = true;
     }
     if (pmu.isPekeyLongPressIrq()) {
-      showWifiScreen = !showWifiScreen;
-      showToast(showWifiScreen ? "WIFI INFO" : "VIEWFINDER", 700);
+      Serial.println("{\"event\":\"btn\",\"id\":\"pwr_long\"}");
+      for (uint8_t i = 0; i < settings.burstCount; i++) {
+        capturePhotoToFlash();
+        showToast("BURST", String(i + 1) + " OF " + String(settings.burstCount), 900);
+        drawOled();
+        delay(160);
+      }
+      snapped = true;
     }
     pmu.clearIrqStatus();
   }
+
+  // Button 2: BOOT (GPIO 0) — Short press = Cycle Filter, Long press = Toggle Wi-Fi Info
+  bool down = (digitalRead(BTN_FILTER_PIN) == LOW);
+  if (down != bootWasDown && (now - bootLastEdge) >= BTN_DEBOUNCE_MS) {
+    bootLastEdge = now;
+    if (down) {
+      bootDownAt = now;
+      bootLongFired = false;
+    } else if (!bootLongFired) {
+      Serial.println("{\"event\":\"btn\",\"id\":\"boot_short\"}");
+      settings.filterIdx = (settings.filterIdx + 1) % NUM_FILTERS;
+      applySensorFilter(settings.filterIdx);
+      saveSettings();
+      showToast(FILTER_NAMES[settings.filterIdx], FILTER_SUBS[settings.filterIdx], 1000);
+    }
+    bootWasDown = down;
+  } else if (down && !bootLongFired && (now - bootDownAt >= BTN_LONG_PRESS_MS)) {
+    bootLongFired = true;
+    Serial.println("{\"event\":\"btn\",\"id\":\"boot_long\"}");
+    showWifiScreen = !showWifiScreen;
+    showToast(showWifiScreen ? "WI-FI" : "CAM", showWifiScreen ? "HOTSPOT" : "READY!", 900);
+  }
+
+  return snapped;
 }
 
 void handleStream() {
@@ -434,9 +475,10 @@ void handleStream() {
   WiFiClient client = server.client();
   client.setNoDelay(true);
 
+  // Default stream is fast 240p (QVGA 320x240, exact 4:3); optional ?res=vga gives 480p
   bool highRes = (server.arg("res") == "vga");
-  framesize_t streamSize = highRes ? FRAMESIZE_VGA : FRAMESIZE_QVGA; // both exact 4:3
-  int streamQual = highRes ? 14 : 16;
+  framesize_t streamSize = highRes ? FRAMESIZE_VGA : FRAMESIZE_QVGA;
+  int streamQual = highRes ? 14 : 18;
 
   sensor_t* s = esp_camera_sensor_get();
   if (s) {
@@ -449,13 +491,15 @@ void handleStream() {
   client.print(hdr);
 
   while (client.connected()) {
-    // Allow physical shutter/filter buttons while watching the live stream
-    if (digitalRead(BTN_SHUTTER_PIN) == LOW || pmuIrqFlag || shutterWasDown) {
-      serviceHardwareButtons();
-      if (s) {
-        s->set_framesize(s, streamSize);
-        s->set_quality(s, streamQual);
-      }
+    handleSerialCommands();
+    bool didSnap = serviceHardwareButtons();
+    if (didSnap && s) {
+      s->set_framesize(s, streamSize);
+      s->set_quality(s, streamQual);
+      flushCameraFrames(1);
+    }
+    if (millis() - lastOledRefresh >= 250) {
+      lastOledRefresh = millis();
       drawOled();
     }
 
@@ -466,7 +510,7 @@ void handleStream() {
     size_t tailWritten = client.print("\r\n");
     esp_camera_fb_return(fb);
     if (hdrWritten == 0 || bodyWritten != fb->len || tailWritten == 0) break;
-    delay(8);
+    delay(25);
   }
 
   // Restore full still resolution when the viewer disconnects
@@ -585,7 +629,7 @@ void handleFilter() {
     settings.filterIdx = server.arg("id").toInt() % NUM_FILTERS;
     applySensorFilter(settings.filterIdx);
     saveSettings();
-    showToast(String("FILTER ") + FILTER_NAMES[settings.filterIdx], 800);
+    showToast(FILTER_NAMES[settings.filterIdx], FILTER_SUBS[settings.filterIdx], 950);
   }
   server.send(200, "application/json", String("{\"ok\":true,\"filter\":\"") + FILTER_NAMES[settings.filterIdx] + "\"}");
 }
@@ -596,7 +640,9 @@ void handleExposure() {
     settings.exposureEv = constrain(server.arg("ev").toInt(), -2, 2);
     applySensorFilter(settings.filterIdx);
     saveSettings();
-    showToast(String("EV ") + (settings.exposureEv > 0 ? "+" : "") + String(settings.exposureEv), 800);
+    String evTitle = String("EV ") + (settings.exposureEv > 0 ? "+" : "") + String(settings.exposureEv);
+    String evSub = settings.exposureEv > 0 ? "BRIGHTER" : (settings.exposureEv < 0 ? "DARKER" : "BALANCED");
+    showToast(evTitle, evSub, 900);
   }
   char buf[48];
   snprintf(buf, sizeof(buf), "{\"ok\":true,\"exposureEv\":%d}", settings.exposureEv);
@@ -609,7 +655,7 @@ void handleOrient() {
   if (server.hasArg("hmirror")) settings.hmirror = (server.arg("hmirror").toInt() != 0);
   applySensorFilter(settings.filterIdx);
   saveSettings();
-  showToast(String("FLIP ") + (settings.vflip ? "180" : "0"), 800);
+  showToast("FLIP!", settings.vflip ? "180 DEG" : "0 DEG", 900);
   char buf[64];
   snprintf(buf, sizeof(buf), "{\"ok\":true,\"vflip\":%s,\"hmirror\":%s}",
            settings.vflip ? "true" : "false",
@@ -663,7 +709,7 @@ void handleSerialCommands() {
     if (req["hmirror"].is<bool>()) settings.hmirror = req["hmirror"].as<bool>();
     applySensorFilter(settings.filterIdx);
     saveSettings();
-    showToast("CONFIG SAVED", 1000);
+    showToast("SAVED!", "CONFIG", 1000);
     Serial.println("{\"ok\":true,\"event\":\"config_saved\"}");
   } else if (cmd == "snap") {
     String n = capturePhotoToFlash();
@@ -672,7 +718,7 @@ void handleSerialCommands() {
     LittleFS.format();
     LittleFS.mkdir(PHOTO_DIR);
     nextPhotoSeq = 1;
-    showToast("FS FORMATTED", 1000);
+    showToast("WIPED!", "EMPTY", 1000);
     Serial.println("{\"ok\":true,\"event\":\"fs_formatted\"}");
   } else if (cmd == "reboot") {
     Serial.println("{\"ok\":true,\"event\":\"rebooting\"}");
@@ -687,7 +733,7 @@ void setup() {
   delay(800);
   Serial.println("{\"boot\":\"start\"}");
 
-  pinMode(BTN_SHUTTER_PIN, INPUT_PULLUP);
+  pinMode(BTN_FILTER_PIN, INPUT_PULLUP);
   Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
 
   loadSettings();
@@ -753,7 +799,7 @@ void setup() {
                 cameraReady ? "true" : "false",
                 oledOk ? "true" : "false",
                 pmuOk ? "true" : "false");
-  showToast("READY! " + settings.apSsid, 1200);
+  showToast("READY!", settings.apSsid.substring(0, 14), 1400);
 }
 
 void loop() {

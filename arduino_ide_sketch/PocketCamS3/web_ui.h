@@ -1,7 +1,7 @@
 #pragma once
 #include <pgmspace.h>
 
-// Compact Y2K mobile web UI served directly by the ESP32-S3 at http://192.168.4.1
+// Playful Y2K pocket digicam UI served directly by the ESP32-S3 at http://192.168.4.1
 static const char POCKETCAM_INDEX_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -9,90 +9,181 @@ static const char POCKETCAM_INDEX_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <title>PocketCam S3</title>
 <style>
-  *{box-sizing:border-box;margin:0;padding:0}
-  body{background:#0f1012;color:#f3f4f6;font-family:system-ui,-apple-system,sans-serif;padding:12px}
-  header{display:flex;justify-content:space-between;align-items:center;padding-bottom:10px;border-bottom:1px solid #2b2e35;margin-bottom:12px;gap:8px}
-  h1{font-size:17px;letter-spacing:-0.02em;white-space:nowrap}
-  .meta{font-family:ui-monospace,monospace;font-size:11px;color:#9ca3af;text-align:right}
-  .vf{position:relative;width:100%;aspect-ratio:4/3;background:#07080a;border:1px solid #2b2e35;border-radius:10px;overflow:hidden;display:flex;align-items:center;justify-content:center}
-  .vf.portrait{aspect-ratio:3/4;max-width:340px;margin:0 auto}
-  .vf img{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;display:block;transition:transform .15s ease}
-  .stamp{position:absolute;right:12px;bottom:10px;font-family:ui-monospace,monospace;font-weight:700;font-size:15px;color:#ff9d1c;text-shadow:0 0 8px rgba(255,100,0,.85);pointer-events:none}
-  .row{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap;align-items:center}
-  .lbl{font-family:ui-monospace,monospace;font-size:11px;color:#9ca3af;min-width:26px}
-  button{background:#1c1f26;color:#f3f4f6;border:1px solid #323640;border-radius:8px;padding:9px 12px;font-size:13px;font-weight:600;cursor:pointer}
-  button.sm{padding:6px 10px;font-size:12px}
-  button.primary{background:#ff9d1c;color:#111;border-color:#ff9d1c;flex:1}
-  button.rec{background:#ef4444;color:#fff;border-color:#ef4444}
-  button.active{border-color:#ff9d1c;color:#ff9d1c}
+  *{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+  body{background:#121318;background-image:radial-gradient(circle at 20% 0%,#231d33 0%,transparent 48%),radial-gradient(circle at 85% 100%,#2b1d12 0%,transparent 45%);color:#fff7eb;font-family:"Trebuchet MS",system-ui,-apple-system,sans-serif;padding:14px;min-height:100vh}
+  .shell{max-width:480px;margin:0 auto}
+  header{display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;gap:10px}
+  .brand h1{font-size:21px;letter-spacing:-0.02em;color:#ffbe55;text-shadow:0 2px 0 #4a2900;line-height:1.1}
+  .brand small{display:block;font-size:11px;color:#a5b4fc;font-weight:700;letter-spacing:0.06em;text-transform:uppercase;margin-top:2px}
+  .stats{background:#1e202b;border:2px solid #35394d;border-radius:14px;padding:6px 10px;font-family:ui-monospace,monospace;font-size:11px;color:#d6dcff;text-align:right;box-shadow:0 3px 0 #0b0c10}
+  .body-cam{background:#1e202b;border:2px solid #35394d;border-radius:22px;padding:12px;box-shadow:0 8px 0 #0c0d12,0 18px 34px rgba(0,0,0,.45)}
+  .vf{position:relative;width:100%;aspect-ratio:4/3;background:#07080c;border:3px solid #0d0e14;border-radius:16px;overflow:hidden;display:flex;align-items:center;justify-content:center;box-shadow:inset 0 0 24px rgba(0,0,0,.6)}
+  .vf.portrait{aspect-ratio:3/4;max-width:300px;margin:0 auto}
+  .vf img{max-width:100%;max-height:100%;width:100%;height:100%;object-fit:contain;display:block;transition:transform .18s ease}
+  .vf-idle{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;background:rgba(10,11,16,.72);padding:16px;text-align:center}
+  .vf-idle.hidden{display:none}
+  .vf-idle p{font-size:12px;color:#d6dcff;font-weight:700;max-width:240px;line-height:1.35}
+  .flash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none;transition:opacity .18s ease}
+  .flash.on{opacity:.9;transition:none}
+  .corner{position:absolute;width:18px;height:18px;border:3px solid rgba(255,190,85,.8);pointer-events:none}
+  .c-tl{top:9px;left:9px;border-right:0;border-bottom:0;border-radius:4px 0 0 0}
+  .c-tr{top:9px;right:9px;border-left:0;border-bottom:0;border-radius:0 4px 0 0}
+  .c-bl{bottom:9px;left:9px;border-right:0;border-top:0;border-radius:0 0 0 4px}
+  .c-br{bottom:9px;right:9px;border-left:0;border-top:0;border-radius:0 0 4px 0}
+  .rec-badge{position:absolute;top:11px;left:14px;display:none;align-items:center;gap:6px;background:rgba(15,16,20,.82);border:1.5px solid #ff5c5c;border-radius:99px;padding:3px 9px;font-family:ui-monospace,monospace;font-size:11px;font-weight:800;color:#ff8080}
+  .rec-badge.on{display:flex}
+  .rec-dot{width:8px;height:8px;border-radius:50%;background:#ff4d4d;animation:blink .9s infinite}
+  @keyframes blink{0%,49%{opacity:1}50%,100%{opacity:.25}}
+  .stamp{position:absolute;right:14px;bottom:11px;font-family:ui-monospace,monospace;font-weight:800;font-size:15px;color:#ff9d1c;text-shadow:0 0 8px rgba(255,100,0,.9),1px 1px 0 #000;pointer-events:none}
+  .row{display:flex;gap:8px;margin-top:11px;flex-wrap:wrap;align-items:center;justify-content:center}
+  .row.left{justify-content:flex-start}
+  .lbl{font-size:11px;font-weight:800;color:#a5b4fc;text-transform:uppercase;letter-spacing:.05em;min-width:44px}
+  button{background:#292c3b;color:#fff7eb;border:2px solid #3f445c;border-radius:14px;padding:9px 13px;font-size:13px;font-weight:800;cursor:pointer;box-shadow:0 3px 0 #11131a;transition:transform .08s,box-shadow .08s,background .12s;font-family:inherit}
+  button:active{transform:translateY(2px);box-shadow:0 1px 0 #11131a}
+  button.sm{padding:6px 10px;font-size:11.5px;border-radius:11px}
+  button.snap{background:linear-gradient(180deg,#ffca57 0%,#ff981a 100%);color:#1b1200;border-color:#ffd982;flex:1.4;font-size:15px;padding:12px 14px;border-radius:16px;box-shadow:0 4px 0 #995300}
+  button.snap:active{box-shadow:0 1px 0 #995300}
+  button.burst{background:#3a2f59;border-color:#7d68c7;color:#ede9fe;padding:12px 13px;border-radius:16px;box-shadow:0 4px 0 #1e1733}
+  button.burst:active{box-shadow:0 1px 0 #1e1733}
+  button.recbtn{background:#2d2226;border-color:#ff6b6b;color:#ffd4d4;padding:12px 13px;border-radius:16px;box-shadow:0 4px 0 #4d191e}
+  button.recbtn.rec{background:#ff4d4d;border-color:#ffaaaa;color:#fff;box-shadow:0 4px 0 #8a1616}
+  button.chip{flex:1;min-width:52px;padding:7px 6px;font-size:11.5px;border-radius:12px}
+  button.chip.active{background:#ffbe55;color:#1b1200;border-color:#ffe3a3;box-shadow:0 3px 0 #995300}
+  button.ev.active{background:#6ee7b7;color:#052e16;border-color:#a7f3d0;box-shadow:0 3px 0 #065f46}
+  button.tool.on{background:#313652;border-color:#a5b4fc;color:#e0e7ff}
   button:disabled{opacity:.55;cursor:wait}
-  h2{font-size:14px;margin:18px 0 8px;color:#d1d5db}
-  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:8px}
-  .card{background:#181a1f;border:1px solid #2a2d34;border-radius:8px;overflow:hidden}
-  .card-img{background:#07080a;aspect-ratio:4/3;display:flex;align-items:center;justify-content:center;overflow:hidden}
+  .msg{background:#14151e;border:1.5px dashed #35394d;border-radius:12px;padding:7px 10px;font-family:ui-monospace,monospace;font-size:12px;color:#ffd175;margin-top:11px;min-height:32px;display:flex;align-items:center;justify-content:center;text-align:center}
+  .roll-head{display:flex;justify-content:space-between;align-items:center;margin:20px 2px 10px}
+  h2{font-size:16px;color:#ffbe55;letter-spacing:-0.01em}
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(135px,1fr));gap:10px}
+  .empty{grid-column:1/-1;background:#1e202b;border:2px dashed #35394d;border-radius:16px;padding:24px 12px;text-align:center;color:#a5b4fc;font-size:13px;font-weight:700}
+  .card{background:#fefbf4;color:#1f232c;border-radius:12px;padding:6px 6px 8px;box-shadow:0 4px 0 #0b0c10;transform:rotate(0deg);transition:transform .12s}
+  .card:nth-child(odd){transform:rotate(-0.8deg)}
+  .card:nth-child(even){transform:rotate(0.8deg)}
+  .card:hover{transform:rotate(0deg) scale(1.02)}
+  .card-img{background:#101218;border-radius:8px;aspect-ratio:4/3;display:flex;align-items:center;justify-content:center;overflow:hidden}
   .card-img.portrait{aspect-ratio:3/4}
   .card-img img{width:100%;height:100%;object-fit:contain;display:block}
-  .card-foot{display:flex;justify-content:space-between;align-items:center;padding:6px 8px;font-family:ui-monospace,monospace;font-size:11px;color:#9ca3af}
-  .card-foot a,.card-foot button{background:none;border:none;color:#ff9d1c;padding:2px 4px;font-size:11px;text-decoration:none}
-  .card-foot button{color:#f87171}
-  .msg{font-family:ui-monospace,monospace;font-size:12px;color:#ff9d1c;margin-top:8px;min-height:18px}
+  .card-foot{display:flex;justify-content:space-between;align-items:center;padding:6px 3px 0;font-family:ui-monospace,monospace;font-size:11px;font-weight:700}
+  .card-foot span{color:#52525b;font-size:10px;overflow:hidden;text-overflow:ellipsis;max-width:64px}
+  .card-foot a,.card-foot button{background:none;border:none;box-shadow:none;padding:2px 5px;font-size:11px;font-weight:800;text-decoration:none;border-radius:6px}
+  .card-foot a{color:#b45309}
+  .card-foot button{color:#dc2626}
+  .hint{text-align:center;font-size:11px;color:#8e94ad;margin-top:14px;font-family:ui-monospace,monospace}
 </style>
 </head>
 <body>
-<header>
-  <h1>PocketCam S3</h1>
-  <div class="meta" id="statusTxt">Loading...</div>
-</header>
-<div class="vf" id="vfBox">
-  <img id="live" alt="Live stream" crossorigin="anonymous">
-  <div class="stamp" id="stampTxt"></div>
+<div class="shell">
+  <header>
+    <div class="brand">
+      <h1>PocketCam S3</h1>
+      <small>Y2K Toy Cam</small>
+    </div>
+    <div class="stats" id="statusTxt">Waking up...</div>
+  </header>
+
+  <div class="body-cam">
+    <div class="vf" id="vfBox">
+      <img id="live" alt="Live view" crossorigin="anonymous">
+      <div class="vf-idle" id="vfIdle">
+        <button class="sm tool on" id="btnStartOverlay" style="padding:10px 18px;font-size:13px">Start Live View</button>
+        <p>Paused so buttons, snaps &amp; roll stay instant!</p>
+      </div>
+      <div class="corner c-tl"></div>
+      <div class="corner c-tr"></div>
+      <div class="corner c-bl"></div>
+      <div class="corner c-br"></div>
+      <div class="rec-badge" id="recBadge"><span class="rec-dot"></span><span id="recTxt">REC 00:00</span></div>
+      <div class="stamp" id="stampTxt"></div>
+      <div class="flash" id="flash"></div>
+    </div>
+
+    <div class="row">
+      <button class="snap" id="btnSnap">SNAP!</button>
+      <button class="burst" id="btnBurst">Burst</button>
+      <button class="recbtn" id="btnRec">REC</button>
+    </div>
+
+    <div class="row" id="filters"></div>
+
+    <div class="row left">
+      <span class="lbl">Light</span>
+      <div id="evBox" style="display:flex;gap:6px;flex:1"></div>
+    </div>
+
+    <div class="row">
+      <button class="sm tool" id="btnLiveToggle">Start Live</button>
+      <button class="sm tool" id="btnStreamRes">240p</button>
+      <button class="sm tool on" id="btnRot">Rot: 180°</button>
+      <button class="sm tool" id="btnFlip">Flip 180°</button>
+      <button class="sm tool on" id="btnStamp">Stamp: ON</button>
+    </div>
+
+    <div class="msg" id="msg">Ready! Press SNAP! or Start Live</div>
+  </div>
+
+  <div class="roll-head">
+    <h2>Photo Roll</h2>
+    <button class="sm" id="btnRefresh">Refresh</button>
+  </div>
+  <div class="grid" id="grid"></div>
+  <div class="hint">Hardware: PWR = Snap / Burst &middot; BOOT = Filter / Wi-Fi</div>
 </div>
-<div class="row">
-  <button class="primary" id="btnSnap">Capture Still</button>
-  <button id="btnBurst">Burst</button>
-  <button id="btnRec">Record Video</button>
-</div>
-<div class="row" id="filters"></div>
-<div class="row">
-  <span class="lbl">EV</span>
-  <div id="evBox" style="display:flex;gap:5px"></div>
-</div>
-<div class="row">
-  <button class="sm" id="btnStreamRes">Stream: Fast 320p</button>
-  <button class="sm" id="btnRot">Rot: 0&deg;</button>
-  <button class="sm" id="btnFlip">Flip 180&deg;</button>
-  <button class="sm" id="btnStamp">Stamp: ON</button>
-  <button class="sm" id="btnRefresh">Refresh Roll</button>
-</div>
-<div class="msg" id="msg"></div>
-<h2>Camera Roll</h2>
-<div class="grid" id="grid"></div>
 <script>
 const FILTERS=[
-  {id:0,name:'CCD',css:'contrast(1.08) saturate(0.96) hue-rotate(-3deg)'},
-  {id:1,name:'VVD',css:'contrast(1.15) saturate(1.38) brightness(1.05)'},
-  {id:2,name:'VHS',css:'contrast(1.02) sepia(0.32) saturate(0.85)'},
-  {id:3,name:'B&W',css:'grayscale(1) contrast(1.28)'},
-  {id:4,name:'NGT',css:'grayscale(1) sepia(1) hue-rotate(68deg) saturate(3) contrast(1.2)'}
+  {id:0,name:'CCD',vibe:'Cool snap',css:'contrast(1.08) saturate(0.96) hue-rotate(-3deg)'},
+  {id:1,name:'VIVID',vibe:'Sunny pop',css:'contrast(1.15) saturate(1.38) brightness(1.05)'},
+  {id:2,name:'VHS',vibe:'Warm tape',css:'contrast(1.02) sepia(0.32) saturate(0.85)'},
+  {id:3,name:'B&W',vibe:'Zine mono',css:'grayscale(1) contrast(1.28)'},
+  {id:4,name:'NIGHT',vibe:'Glow green',css:'grayscale(1) sepia(1) hue-rotate(68deg) saturate(3) contrast(1.2)'}
 ];
-let curFilter=0,curEv=1,vflip=1,hmirror=1,stampOn=true,streamRes='qvga',viewRot=0;
+let curFilter=0,curEv=1,vflip=1,hmirror=1,stampOn=true,streamRes='qvga',viewRot=180,streamOn=false,latestPhotoUrl='';
 let recorder=null,recChunks=[],recTimer=null,recStarted=0,recMime='video/webm',recExt='webm',busy=false;
-try{viewRot=parseInt(localStorage.getItem('pcam_rot')||'0',10)||0;}catch{}
-if(![0,90,180,270].includes(viewRot))viewRot=0;
-const live=document.getElementById('live'),vfBox=document.getElementById('vfBox'),msg=document.getElementById('msg');
+try{
+  const saved=localStorage.getItem('pcam_rot_v2');
+  if(saved!==null){const p=parseInt(saved,10);if([0,90,180,270].includes(p))viewRot=p;}
+}catch{}
+const live=document.getElementById('live'),vfBox=document.getElementById('vfBox'),vfIdle=document.getElementById('vfIdle'),msg=document.getElementById('msg');
+const flash=document.getElementById('flash'),recBadge=document.getElementById('recBadge'),recTxt=document.getElementById('recTxt'),liveBtn=document.getElementById('btnLiveToggle');
 
 function sleep(ms){return new Promise(r=>setTimeout(r,ms));}
-function startStream(){
-  if(busy)return;
-  live.src='/stream?res='+streamRes+'&t='+Date.now();
+function triggerFlash(){
+  flash.classList.add('on');
+  setTimeout(()=>flash.classList.remove('on'),140);
 }
-function stopStream(){
+function updateStreamUI(){
+  liveBtn.textContent=streamOn?'Stop Live':'Start Live';
+  liveBtn.classList.toggle('on',streamOn);
+  vfIdle.classList.toggle('hidden',streamOn);
+}
+function startStream(){
+  if(busy||!streamOn)return;
+  live.src='/stream?res='+streamRes+'&t='+Date.now();
+  updateStreamUI();
+}
+function stopStream(restoreLastPhoto){
   live.removeAttribute('src');
+  if(restoreLastPhoto&&latestPhotoUrl){
+    live.src=latestPhotoUrl;
+  }
+  updateStreamUI();
+}
+function setStreamActive(on){
+  if(!on&&recorder){msg.textContent='Tap STOP recording first!';return;}
+  streamOn=on;
+  if(on){
+    msg.textContent='Starting '+(streamRes==='qvga'?'240p':'480p')+' live view...';
+    startStream();
+  }else{
+    stopStream(true);
+    msg.textContent='Live view paused — camera is snappy!';
+  }
 }
 async function withPausedStream(fn){
-  if(recorder){msg.textContent='Stop recording first';return;}
+  if(recorder){msg.textContent='Tap STOP before changing settings!';return;}
+  if(!streamOn){return await fn();}
   busy=true;
-  stopStream();
+  live.removeAttribute('src');
   await sleep(140);
   try{return await fn();}
   finally{busy=false;startStream();}
@@ -101,7 +192,9 @@ function applyRotationUI(){
   const sideways=(viewRot===90||viewRot===270);
   vfBox.classList.toggle('portrait',sideways);
   live.style.transform='rotate('+viewRot+'deg)'+(sideways?' scale(0.75)':'');
-  document.getElementById('btnRot').textContent='Rot: '+viewRot+'°';
+  const rotBtn=document.getElementById('btnRot');
+  rotBtn.textContent='Rot: '+viewRot+'°';
+  rotBtn.classList.toggle('on',viewRot!==0);
   document.querySelectorAll('.card-img').forEach(el=>{
     el.classList.toggle('portrait',sideways);
     const img=el.querySelector('img');
@@ -119,7 +212,7 @@ function renderFilterButtons(){
   const fbox=document.getElementById('filters');fbox.innerHTML='';
   FILTERS.forEach(f=>{
     const b=document.createElement('button');
-    b.className='sm'+(f.id===curFilter?' active':'');
+    b.className='chip'+(f.id===curFilter?' active':'');
     b.textContent=f.name;
     b.onclick=()=>setFilter(f.id);
     fbox.appendChild(b);
@@ -129,7 +222,8 @@ function renderEvButtons(){
   const ebox=document.getElementById('evBox');ebox.innerHTML='';
   [-2,-1,0,1,2].forEach(ev=>{
     const b=document.createElement('button');
-    b.className='sm'+(ev===curEv?' active':'');
+    b.className='sm ev'+(ev===curEv?' active':'');
+    b.style.flex='1';
     b.textContent=ev>0?('+'+ev):String(ev);
     b.onclick=()=>setEv(ev);
     ebox.appendChild(b);
@@ -142,7 +236,7 @@ async function setFilter(idx,sync){
   if(sync!==false){
     await withPausedStream(async()=>{
       await fetch('/api/filter?id='+idx).catch(()=>{});
-      msg.textContent='Filter: '+FILTERS[idx].name;
+      msg.textContent=FILTERS[idx].name+' mode: '+FILTERS[idx].vibe+'!';
     });
   }
 }
@@ -151,55 +245,66 @@ async function setEv(ev){
   renderEvButtons();
   await withPausedStream(async()=>{
     await fetch('/api/exposure?ev='+ev).catch(()=>{});
-    msg.textContent='Exposure EV '+(ev>0?'+'+ev:ev);
+    msg.textContent=(ev>0?'Brighter! ':'')+(ev<0?'Moodier! ':'')+'Light EV '+(ev>0?'+'+ev:ev);
   });
 }
+liveBtn.onclick=()=>setStreamActive(!streamOn);
+document.getElementById('btnStartOverlay').onclick=()=>setStreamActive(true);
 document.getElementById('btnStreamRes').onclick=e=>{
   streamRes=streamRes==='qvga'?'vga':'qvga';
-  e.target.textContent=streamRes==='qvga'?'Stream: Fast 320p':'Stream: Crisp 480p';
-  stopStream();
-  setTimeout(startStream,120);
+  e.target.textContent=streamRes==='qvga'?'240p':'480p';
+  e.target.classList.toggle('on',streamRes==='vga');
+  if(streamOn){
+    live.removeAttribute('src');
+    msg.textContent=streamRes==='qvga'?'Fast 240p live view!':'Crisp 480p live view!';
+    setTimeout(startStream,120);
+  }else{
+    msg.textContent='Live quality set to '+(streamRes==='qvga'?'240p':'480p')+'!';
+  }
 };
 document.getElementById('btnRot').onclick=()=>{
   viewRot=(viewRot+90)%360;
-  try{localStorage.setItem('pcam_rot',String(viewRot));}catch{}
+  try{localStorage.setItem('pcam_rot_v2',String(viewRot));}catch{}
   applyRotationUI();
-  msg.textContent='Preview rotation: '+viewRot+'° (saved on phone)';
+  msg.textContent='Turned view to '+viewRot+'°!';
 };
 document.getElementById('btnFlip').onclick=async()=>{
   vflip=vflip?0:1;
   hmirror=hmirror?0:1;
   await withPausedStream(async()=>{
     await fetch('/api/orient?vflip='+vflip+'&hmirror='+hmirror).catch(()=>{});
-    msg.textContent='Sensor 180° flip updated (vflip='+vflip+', hmirror='+hmirror+')';
+    msg.textContent='Sensor flipped 180°! ('+(vflip?'inverted':'normal')+')';
   });
 };
 document.getElementById('btnStamp').onclick=e=>{
   stampOn=!stampOn;
   e.target.textContent='Stamp: '+(stampOn?'ON':'OFF');
+  e.target.classList.toggle('on',stampOn);
   tickStamp();
 };
 document.getElementById('btnSnap').onclick=async e=>{
   e.target.disabled=true;
-  msg.textContent='Capturing...';
+  triggerFlash();
+  msg.textContent='Click! Saving photo...';
   await withPausedStream(async()=>{
     try{
       const j=await (await fetch('/api/capture',{method:'POST'})).json();
-      msg.textContent=j.ok?('Saved '+j.name+(j.w?' ('+j.w+'×'+j.h+')':'')):'Capture failed';
+      msg.textContent=j.ok?('Nice! Saved '+j.name+(j.w?' ('+j.w+'×'+j.h+')':'')):'Oops! Try snapping again';
       await loadRoll();await loadStatus();
-    }catch{msg.textContent='Capture error';}
+    }catch{msg.textContent='Oops! Camera busy, try again';}
   });
   e.target.disabled=false;
 };
 document.getElementById('btnBurst').onclick=async e=>{
   e.target.disabled=true;
-  msg.textContent='Burst capturing...';
+  triggerFlash();
+  msg.textContent='Snap snap snap! Bursting...';
   await withPausedStream(async()=>{
     try{
       const j=await (await fetch('/api/burst',{method:'POST'})).json();
-      msg.textContent=j.ok?('Burst saved ('+j.count+' frames)'):'Burst failed';
+      msg.textContent=j.ok?('Whoa! Burst saved ('+j.count+' pics)!'):'Oops! Burst missed';
       await loadRoll();await loadStatus();
-    }catch{msg.textContent='Burst error';}
+    }catch{msg.textContent='Burst error, try again!';}
   });
   e.target.disabled=false;
 };
@@ -224,15 +329,17 @@ document.getElementById('btnRec').onclick=e=>{
     recorder.stop();
     recorder=null;
     if(recTimer){clearInterval(recTimer);recTimer=null;}
-    btn.textContent='Record Video';
+    recBadge.classList.remove('on');
+    btn.textContent='REC';
     btn.classList.remove('rec');
     return;
   }
+  if(!streamOn){msg.textContent='Tap Start Live first to record video!';return;}
   const picked=pickVideoMime();
-  if(!picked){msg.textContent='Video recording not supported in this browser';return;}
-  if(!live.complete||!live.naturalWidth){msg.textContent='Wait for live stream before recording';return;}
+  if(!picked){msg.textContent='Video not supported on this browser :(';return;}
+  if(!live.complete||!live.naturalWidth){msg.textContent='Wait for live view to appear first!';return;}
   const c=document.createElement('canvas');
-  if(!c.captureStream){msg.textContent='Canvas captureStream unsupported in this browser';return;}
+  if(!c.captureStream){msg.textContent='Video recording unsupported here :(';return;}
   const sideways=(viewRot===90||viewRot===270);
   c.width=sideways?480:640;
   c.height=sideways?640:480;
@@ -242,7 +349,7 @@ document.getElementById('btnRec').onclick=e=>{
   recExt=picked.ext;
   const draw=()=>{
     if(!recorder)return;
-    ctx.fillStyle='#07080a';
+    ctx.fillStyle='#07080c';
     ctx.fillRect(0,0,c.width,c.height);
     ctx.save();
     ctx.translate(c.width/2,c.height/2);
@@ -264,7 +371,7 @@ document.getElementById('btnRec').onclick=e=>{
     recorder=picked.mime?new MediaRecorder(stream,{mimeType:picked.mime}):new MediaRecorder(stream);
   }catch(err){
     recorder=null;
-    msg.textContent='Could not start recorder: '+(err&&err.message?err.message:'unsupported');
+    msg.textContent='Recorder hiccup: '+(err&&err.message?err.message:'try Chrome/Safari');
     return;
   }
   recorder.ondataavailable=ev=>{if(ev.data&&ev.data.size)recChunks.push(ev.data);};
@@ -274,20 +381,22 @@ document.getElementById('btnRec').onclick=e=>{
     a.href=URL.createObjectURL(blob);
     a.download='pocketcam-'+Date.now()+'.'+recExt;
     a.click();
-    msg.textContent='Video clip saved (.'+recExt+', '+Math.round(blob.size/1024)+'KB)';
+    msg.textContent='Roll saved! (.'+recExt+', '+Math.round(blob.size/1024)+'KB)';
   };
   recorder.start(250);
   recStarted=Date.now();
-  btn.textContent='Stop 00:00';
+  btn.textContent='STOP';
   btn.classList.add('rec');
+  recTxt.textContent='REC 00:00';
+  recBadge.classList.add('on');
   recTimer=setInterval(()=>{
-    btn.textContent='Stop '+fmtElapsed(Math.floor((Date.now()-recStarted)/1000));
+    recTxt.textContent='REC '+fmtElapsed(Math.floor((Date.now()-recStarted)/1000));
   },500);
-  msg.textContent='Recording '+recExt.toUpperCase()+'...';
+  msg.textContent='Action! Recording '+recExt.toUpperCase()+'...';
   draw();
 };
 document.getElementById('btnRefresh').onclick=()=>{
-  withPausedStream(async()=>{await loadRoll();await loadStatus();});
+  withPausedStream(async()=>{await loadRoll();await loadStatus();msg.textContent='Roll refreshed!';});
 };
 async function loadStatus(){
   try{
@@ -299,20 +408,30 @@ async function loadStatus(){
     live.style.filter=FILTERS[curFilter].css;
     renderFilterButtons();
     renderEvButtons();
-    document.getElementById('statusTxt').textContent=j.photos+' shots · '+Math.round((j.freeBytes/1024))+'KB free · '+j.batteryPct+'%';
+    document.getElementById('statusTxt').textContent=j.photos+' pics · '+j.batteryPct+'%';
   }catch{document.getElementById('statusTxt').textContent='Offline';}
 }
 async function loadRoll(){
   try{
     const list=await (await fetch('/api/photos')).json();
     const g=document.getElementById('grid');g.innerHTML='';
-    list.reverse().forEach(item=>{
+    if(!list.length){
+      latestPhotoUrl='';
+      g.innerHTML='<div class="empty">No pics yet! Hit SNAP! to take your first shot.</div>';
+      return;
+    }
+    const newest=list.slice().reverse();
+    latestPhotoUrl='/api/photo?name='+encodeURIComponent(newest[0].name);
+    if(!streamOn){live.src=latestPhotoUrl;}
+    newest.forEach(item=>{
       const d=document.createElement('div');d.className='card';
-      d.innerHTML='<div class="card-img"><img src="/api/photo?name='+encodeURIComponent(item.name)+'" loading="lazy"></div><div class="card-foot"><a download="'+item.name+'" href="/api/photo?name='+encodeURIComponent(item.name)+'">Save</a><button data-n="'+item.name+'">Del</button></div>';
+      const label=item.name.replace('.jpg','');
+      d.innerHTML='<div class="card-img"><img src="/api/photo?name='+encodeURIComponent(item.name)+'" loading="lazy"></div><div class="card-foot"><span>'+label+'</span><div><a download="'+item.name+'" href="/api/photo?name='+encodeURIComponent(item.name)+'">Save</a><button data-n="'+item.name+'">Del</button></div></div>';
       d.querySelector('button').onclick=async()=>{
         await withPausedStream(async()=>{
           await fetch('/api/delete?name='+encodeURIComponent(item.name),{method:'DELETE'});
           await loadRoll();await loadStatus();
+          msg.textContent='Poof! Deleted '+label;
         });
       };
       g.appendChild(d);
@@ -323,10 +442,10 @@ async function loadRoll(){
 renderFilterButtons();
 renderEvButtons();
 applyRotationUI();
+updateStreamUI();
 (async()=>{
   await loadStatus();
   await loadRoll();
-  startStream();
 })();
 </script>
 </body>

@@ -51,10 +51,11 @@
 #define PMU_IRQ_PIN             2
 
 // ---- Buttons ----
-// BOOT button (GPIO 0): short = shutter, long = burst
-// PWR button (AXP2101 IRQ): short = cycle filter, long = toggle Wi-Fi info screen
-#define BTN_SHUTTER_PIN         0
+// PWR button (AXP2101 IRQ): short = shutter snap, long = burst
+// BOOT button (GPIO 0): short = cycle filter, long = toggle Wi-Fi info screen
+#define BTN_FILTER_PIN          0
 #define BTN_LONG_PRESS_MS       650
+#define BTN_DEBOUNCE_MS         30
 
 // ---- LittleFS Storage Paths ----
 #define PHOTO_DIR               "/photos"
