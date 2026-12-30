@@ -12,7 +12,7 @@
 #define AP_MAX_CLIENTS          4
 
 // ---- Default Camera Behavior ----
-// Filter index: 0=CCD Cool, 1=Y2K Vivid, 2=VHS Warm, 3=Hi-Con B&W, 4=Night Green
+// Filter index: 0=CCD, 1=VVD, 2=VHS, 3=B&W, 4=NGT, 5=KDK (Gold 200), 6=POL (Instant '79), 7=NEG (Film Neg)
 #define DEFAULT_FILTER_IDX      0
 #define DEFAULT_DATE_STAMP      true
 #define DEFAULT_FRAMESIZE       FRAMESIZE_SVGA

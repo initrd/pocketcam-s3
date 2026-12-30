@@ -51,9 +51,9 @@ struct RuntimeSettings {
 
 RuntimeSettings settings;
 
-const char* FILTER_NAMES[] = {"CCD", "VVD", "VHS", "B&W", "NGT"};
-const char* FILTER_SUBS[] = {"COOL!", "VIVID!", "WARM!", "MONO!", "NIGHT!"};
-const int NUM_FILTERS = 5;
+const char* FILTER_NAMES[] = {"CCD", "VVD", "VHS", "B&W", "NGT", "KDK", "POL", "NEG"};
+const char* FILTER_SUBS[] = {"COOL!", "SUNNY!", "TAPE!", "MONO!", "NIGHT!", "GOLD!", "INSTA!", "FILM!"};
+const int NUM_FILTERS = 8;
 
 bool showWifiScreen = false;
 bool livePreviewActive = false;
@@ -149,34 +149,57 @@ void applySensorFilter(uint8_t idx) {
   s->set_lenc(s, 1);
   s->set_brightness(s, 1);
 
-  // IMPORTANT: OV2640 set_contrast() overwrites BPADDR 0x00, clearing special_effect bits!
-  // Always set saturation & contrast FIRST, then set_special_effect() LAST.
-  switch (idx) {
-    case 0: // CCD Cool
-      s->set_saturation(s, 0);
-      s->set_contrast(s, 1);
-      s->set_special_effect(s, 0);
-      break;
-    case 1: // Y2K Vivid
-      s->set_saturation(s, 2);
-      s->set_contrast(s, 1);
-      s->set_special_effect(s, 0);
-      break;
-    case 2: // VHS Warm / Sepia
-      s->set_saturation(s, -1);
-      s->set_contrast(s, 0);
-      s->set_special_effect(s, 3);
-      break;
-    case 3: // Hi-Con B&W (also enforced in software during capturePhotoToFlash)
-      s->set_saturation(s, -2);
-      s->set_contrast(s, 0);
-      s->set_special_effect(s, 2);
-      break;
-    case 4: // Night Green
-      s->set_brightness(s, 2);
-      s->set_contrast(s, 0);
-      s->set_special_effect(s, 4);
-      break;
+  // When PSRAM is present, keep OV2640 output clean so Live View CSS preview and
+  // PSRAM baked-in retro filters never double-invert or double-tint.
+  // Hardware SDE acts as fallback only when PSRAM is unavailable.
+  // Always set saturation & contrast FIRST, then set_special_effect() LAST (BPADDR 0x00).
+  if (psramFound()) {
+    s->set_saturation(s, 0);
+    s->set_contrast(s, 0);
+    s->set_special_effect(s, 0);
+  } else {
+    switch (idx) {
+      case 0: // CCD Cool
+        s->set_saturation(s, 0);
+        s->set_contrast(s, 1);
+        s->set_special_effect(s, 0);
+        break;
+      case 1: // Toy Vivid
+        s->set_saturation(s, 2);
+        s->set_contrast(s, 1);
+        s->set_special_effect(s, 0);
+        break;
+      case 2: // VHS '94 / Sepia
+        s->set_saturation(s, -1);
+        s->set_contrast(s, 0);
+        s->set_special_effect(s, 3);
+        break;
+      case 3: // Ilford B&W
+        s->set_saturation(s, -2);
+        s->set_contrast(s, 0);
+        s->set_special_effect(s, 2);
+        break;
+      case 4: // Night IR Green
+        s->set_brightness(s, 2);
+        s->set_contrast(s, 0);
+        s->set_special_effect(s, 4);
+        break;
+      case 5: // Gold 200
+        s->set_saturation(s, 1);
+        s->set_contrast(s, 0);
+        s->set_special_effect(s, 0);
+        break;
+      case 6: // Instant '79
+        s->set_saturation(s, -1);
+        s->set_contrast(s, -1);
+        s->set_special_effect(s, 3);
+        break;
+      case 7: // Film Neg
+        s->set_saturation(s, 0);
+        s->set_contrast(s, 1);
+        s->set_special_effect(s, 1);
+        break;
+    }
   }
   s->set_quality(s, settings.jpegQuality);
   s->set_vflip(s, settings.vflip ? 1 : 0);
@@ -234,7 +257,7 @@ void setPixelBgr(uint8_t* rgb, int w, int h, int x, int y, uint8_t r, uint8_t g,
   rgb[off + 2] = r;
 }
 
-void drawDateStampBgr(uint8_t* rgb, int w, int h, const String& stamp) {
+void drawDateStampBgr(uint8_t* rgb, int w, int h, const String& stamp, bool irGreen) {
   int scale = max(2, w / 160);
   int charStep = 4 * scale;
   int textW = (int)stamp.length() * charStep;
@@ -243,6 +266,9 @@ void drawDateStampBgr(uint8_t* rgb, int w, int h, const String& stamp) {
   if (startX < 4) startX = 4;
   if (startY < 4) startY = 4;
   int sh = max(1, scale / 2);
+  uint8_t cr = irGreen ? 141 : 255;
+  uint8_t cg = irGreen ? 255 : 157;
+  uint8_t cb = irGreen ? 170 : 28;
 
   for (int i = 0; i < (int)stamp.length(); i++) {
     char c = stamp[i];
@@ -260,14 +286,153 @@ void drawDateStampBgr(uint8_t* rgb, int w, int h, const String& stamp) {
               setPixelBgr(rgb, w, h, gx + col * scale + dx + sh, startY + row * scale + dy + sh, 12, 8, 6);
             }
           }
-          // Glowing quartz amber (#ff9d1c)
+          // Glowing quartz amber (#ff9d1c) or phosphor green (#8dffaa) for Night IR
           for (int dy = 0; dy < scale; dy++) {
             for (int dx = 0; dx < scale; dx++) {
-              setPixelBgr(rgb, w, h, gx + col * scale + dx, startY + row * scale + dy, 255, 157, 28);
+              setPixelBgr(rgb, w, h, gx + col * scale + dx, startY + row * scale + dy, cr, cg, cb);
             }
           }
         }
       }
+    }
+  }
+}
+
+// Fast integer PSRAM retro color grader + subtle film grain & corner vignette
+// Operates on esp32-camera BGR888 buffer ([0]=B, [1]=G, [2]=R)
+void applyRetroFilterBgr(uint8_t* rgb, int w, int h, uint8_t idx) {
+  int cx = w / 2;
+  int cy = h / 2;
+  int maxDistSq = (cx * cx + cy * cy);
+  if (maxDistSq < 1) maxDistSq = 1;
+
+  int vigAmt = 0;   // 0..256 darkness at extreme corners
+  int grainAmt = 0; // +/- noise amplitude
+  switch (idx) {
+    case 0: vigAmt = 52;  grainAmt = 5;  break; // CCD Cool
+    case 1: vigAmt = 36;  grainAmt = 4;  break; // Toy Vivid
+    case 2: vigAmt = 92;  grainAmt = 10; break; // VHS '94
+    case 3: vigAmt = 78;  grainAmt = 9;  break; // Ilford B&W
+    case 4: vigAmt = 110; grainAmt = 12; break; // Night IR
+    case 5: vigAmt = 56;  grainAmt = 7;  break; // Gold 200
+    case 6: vigAmt = 118; grainAmt = 7;  break; // Instant '79
+    case 7: vigAmt = 48;  grainAmt = 5;  break; // Film Neg
+  }
+
+  uint32_t rng = (uint32_t)millis() ^ 0xA53C9E17u;
+  size_t off = 0;
+
+  for (int y = 0; y < h; y++) {
+    int dy = y - cy;
+    int dySq = dy * dy;
+    for (int x = 0; x < w; x++, off += 3) {
+      int b = rgb[off];
+      int g = rgb[off + 1];
+      int r = rgb[off + 2];
+      int luma = (r * 77 + g * 150 + b * 29) >> 8;
+
+      switch (idx) {
+        case 0: { // CCD Cool: crisp early-2000s cyan-slate shadows
+          r = ((r - 128) * 110) / 100 + 125;
+          g = ((g - 128) * 110) / 100 + 128;
+          b = ((b - 128) * 112) / 100 + 135;
+          r += (128 - luma) * -6 / 128;
+          b += (128 - luma) * 10 / 128;
+          break;
+        }
+        case 1: { // Toy Vivid: punchy disposable-camera pop
+          r = luma + ((r - luma) * 145) / 100;
+          g = luma + ((g - luma) * 138) / 100;
+          b = luma + ((b - luma) * 135) / 100;
+          r = ((r - 128) * 116) / 100 + 134;
+          g = ((g - 128) * 116) / 100 + 132;
+          b = ((b - 128) * 116) / 100 + 128;
+          break;
+        }
+        case 2: { // VHS '94: faded amber-magenta camcorder tape
+          int sr = (r * 108 + g * 102 + b * 46) >> 8;
+          int sg = (r * 76  + g * 124 + b * 42) >> 8;
+          int sb = (r * 46  + g * 80  + b * 96) >> 8;
+          r = sr + 18;
+          g = sg + 6;
+          b = sb + 12;
+          break;
+        }
+        case 3: { // Ilford B&W: high-contrast monochrome zine
+          int m = ((luma - 128) * 132) / 100 + 128;
+          r = g = b = m;
+          break;
+        }
+        case 4: { // Night IR: camcorder phosphor green
+          int m = ((luma - 118) * 136) / 100 + 128;
+          if (m < 0) m = 0;
+          if (m > 255) m = 255;
+          r = (m * 42) >> 8;
+          g = (m * 248) >> 8;
+          b = (m * 92) >> 8;
+          break;
+        }
+        case 5: { // Gold 200: warm golden-hour 35mm film
+          r = luma + ((r - luma) * 122) / 100;
+          g = luma + ((g - luma) * 116) / 100;
+          b = luma + ((b - luma) * 98) / 100;
+          r = ((r - 128) * 108) / 100 + 140;
+          g = ((g - 128) * 106) / 100 + 132;
+          b = ((b - 128) * 104) / 100 + 114;
+          // Lifted slightly warm-teal shadows
+          if (luma < 90) {
+            r += (90 - luma) / 14;
+            g += (90 - luma) / 10;
+            b += (90 - luma) / 12;
+          }
+          break;
+        }
+        case 6: { // Instant '79: dreamy milky Polaroid fade
+          r = luma + ((r - luma) * 82) / 100;
+          g = luma + ((g - luma) * 82) / 100;
+          b = luma + ((b - luma) * 76) / 100;
+          r = (r * 195) / 256 + 44;
+          g = (g * 198) / 256 + 42;
+          b = (b * 184) / 256 + 40;
+          break;
+        }
+        case 7: { // Film Neg: inverted analog film strip w/ cool cyan tint
+          r = 255 - r;
+          g = 255 - g;
+          b = 255 - b;
+          r = ((r - 128) * 112) / 100 + 118;
+          g = ((g - 128) * 112) / 100 + 132;
+          b = ((b - 128) * 114) / 100 + 142;
+          break;
+        }
+      }
+
+      if (grainAmt > 0) {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        int n = (int)(rng % (uint32_t)(grainAmt * 2 + 1)) - grainAmt;
+        r += n;
+        g += n;
+        b += n;
+      }
+
+      if (vigAmt > 0) {
+        int dx = x - cx;
+        int d2 = dx * dx + dySq;
+        int t = (d2 << 8) / maxDistSq; // 0 center .. 256 corner
+        if (t > 64) {
+          int v = ((t - 64) * vigAmt) / 192;
+          int gain = 256 - v;
+          r = (r * gain) >> 8;
+          g = (g * gain) >> 8;
+          b = (b * gain) >> 8;
+        }
+      }
+
+      rgb[off]     = (uint8_t)(b < 0 ? 0 : (b > 255 ? 255 : b));
+      rgb[off + 1] = (uint8_t)(g < 0 ? 0 : (g > 255 ? 255 : g));
+      rgb[off + 2] = (uint8_t)(r < 0 ? 0 : (r > 255 ? 255 : r));
     }
   }
 }
@@ -423,25 +588,18 @@ String capturePhotoToFlash(uint16_t* outW = nullptr, uint16_t* outH = nullptr) {
 
   uint16_t w = fb->width;
   uint16_t h = fb->height;
-  bool needBw = (settings.filterIdx == 3);
   bool needStamp = settings.dateStamp;
   bool wroteProcessed = false;
 
-  if ((needBw || needStamp) && psramFound()) {
+  // Bake authentic retro film grade, subtle grain, vignette, and quartz date stamp in PSRAM
+  if (psramFound()) {
     size_t rgbLen = (size_t)w * h * 3;
     uint8_t* rgb = (uint8_t*)ps_malloc(rgbLen);
     if (rgb) {
       if (fmt2rgb888(fb->buf, fb->len, PIXFORMAT_JPEG, rgb)) {
-        if (needBw) {
-          // True high-contrast monochrome (fixes OV2640 clones ignoring SDE B&W)
-          for (size_t p = 0; p < rgbLen; p += 3) {
-            int luma = (rgb[p + 2] * 77 + rgb[p + 1] * 150 + rgb[p] * 29) >> 8;
-            luma = constrain((int)((luma - 128) * 1.25f + 128), 0, 255);
-            rgb[p] = rgb[p + 1] = rgb[p + 2] = (uint8_t)luma;
-          }
-        }
+        applyRetroFilterBgr(rgb, w, h, settings.filterIdx);
         if (needStamp) {
-          drawDateStampBgr(rgb, w, h, getStampText());
+          drawDateStampBgr(rgb, w, h, getStampText(), settings.filterIdx == 4);
         }
         uint8_t* jpgOut = nullptr;
         size_t jpgLen = 0;
