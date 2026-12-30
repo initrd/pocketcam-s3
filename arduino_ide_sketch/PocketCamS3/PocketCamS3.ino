@@ -139,14 +139,27 @@ bool initPMU() {
     Serial.println("{\"err\":\"AXP2101 not found\"}");
     return false;
   }
-  // Required camera rails for LilyGO T-Camera S3
-  pmu.setALDO1Voltage(1800);
+  pmu.setSysPowerDownVoltage(2600);
+  // Official LilyGO T-Camera S3 v1.6 rails (do NOT touch DC1 — ESP32-S3 core VDD)
+  pmu.setALDO1Voltage(1500); // CAM DVDD
   pmu.enableALDO1();
-  pmu.setALDO2Voltage(2800);
+  pmu.setALDO2Voltage(3000); // CAM DOVDD
   pmu.enableALDO2();
-  pmu.setALDO4Voltage(3000);
+  pmu.setALDO4Voltage(3000); // CAM AVDD
   pmu.enableALDO4();
+  pmu.setALDO3Voltage(3300); // PIR VDD
+  pmu.enableALDO3();
+  pmu.setBLDO1Voltage(3300); // MIC VDD
+  pmu.enableBLDO1();
+  pmu.setDC3Voltage(3100);   // Extern 3.3V header
+  pmu.enableDC3();
+
+  pmu.enableVbusVoltageMeasure();
+  pmu.enableBattVoltageMeasure();
+  pmu.enableSystemVoltageMeasure();
+  pmu.disableTemperatureMeasure();
   pmu.disableTSPinMeasure();
+  pmu.disableIRQ(XPOWERS_AXP2101_ALL_IRQ);
   pmu.clearIrqStatus();
   pmu.enableIRQ(XPOWERS_AXP2101_PKEY_SHORT_IRQ | XPOWERS_AXP2101_PKEY_LONG_IRQ);
   pinMode(PMU_IRQ_PIN, INPUT_PULLUP);
@@ -510,14 +523,21 @@ void handleSerialCommands() {
 
 void setup() {
   Serial.begin(115200);
-  delay(200);
+  Serial.setTxTimeoutMs(0);
+  delay(800);
+  Serial.println("{\"boot\":\"start\"}");
+
   pinMode(BTN_SHUTTER_PIN, INPUT_PULLUP);
   Wire.begin(I2C_SDA_PIN, I2C_SCL_PIN);
 
   loadSettings();
-  initPMU();
+  bool pmuOk = initPMU();
+  Serial.printf("{\"boot\":\"pmu\",\"ok\":%s}\n", pmuOk ? "true" : "false");
 
-  if (display.begin(SSD1306_SWITCHCAPVCC, OLED_I2C_ADDR)) {
+  bool oledOk = display.begin(SSD1306_SWITCHCAPVCC, OLED_I2C_ADDR);
+  if (oledOk) {
+    display.setRotation(2); // Match LilyGO T-Camera S3 v1.6 physical orientation (U8G2_R2)
+    display.ssd1306_command(SSD1306_DISPLAYON);
     display.clearDisplay();
     display.setTextSize(1);
     display.setTextColor(SSD1306_WHITE);
@@ -527,17 +547,17 @@ void setup() {
     display.println("BOOTING...");
     display.display();
   }
+  Serial.printf("{\"boot\":\"oled\",\"ok\":%s}\n", oledOk ? "true" : "false");
 
-  if (!LittleFS.begin(true)) {
+  bool fsOk = LittleFS.begin(true);
+  if (!fsOk) {
     Serial.println("{\"err\":\"littlefs_mount_failed\"}");
   } else if (!LittleFS.exists(PHOTO_DIR)) {
     LittleFS.mkdir(PHOTO_DIR);
   }
   scanNextPhotoSeq();
 
-  cameraReady = initCamera();
-
-  // Standalone SoftAP hotspot
+  // Bring up SoftAP Wi-Fi and web server BEFORE camera init so hotspot always appears
   WiFi.mode(WIFI_AP);
   WiFi.softAP(settings.apSsid.c_str(), settings.apPassword.c_str(), AP_CHANNEL, 0, AP_MAX_CLIENTS);
 
@@ -559,11 +579,18 @@ void setup() {
     server.send(404, "text/plain", "Not found");
   });
   server.begin();
+  Serial.printf("{\"boot\":\"wifi_ap\",\"ssid\":\"%s\",\"ip\":\"%s\"}\n",
+                settings.apSsid.c_str(),
+                WiFi.softAPIP().toString().c_str());
 
-  Serial.printf("{\"ready\":true,\"ssid\":\"%s\",\"ip\":\"%s\",\"camera\":%s}\n",
+  cameraReady = initCamera();
+
+  Serial.printf("{\"ready\":true,\"ssid\":\"%s\",\"ip\":\"%s\",\"camera\":%s,\"oled\":%s,\"pmu\":%s}\n",
                 settings.apSsid.c_str(),
                 WiFi.softAPIP().toString().c_str(),
-                cameraReady ? "true" : "false");
+                cameraReady ? "true" : "false",
+                oledOk ? "true" : "false",
+                pmuOk ? "true" : "false");
   showToast("READY! " + settings.apSsid, 1200);
 }
 

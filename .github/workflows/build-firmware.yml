@@ -34,14 +34,14 @@ jobs:
           if [ -n "$BOOT_APP0" ]; then
             cp "$BOOT_APP0" dist/boot_app0.bin
             esptool.py --chip esp32s3 merge_bin -o dist/pocketcam-s3-merged.bin \
-              --flash_mode qio --flash_freq 80m --flash_size 16MB \
+              --flash_mode keep --flash_freq keep --flash_size 16MB \
               0x0 dist/bootloader.bin \
               0x8000 dist/partitions.bin \
               0xe000 dist/boot_app0.bin \
               0x10000 dist/firmware.bin
           else
             esptool.py --chip esp32s3 merge_bin -o dist/pocketcam-s3-merged.bin \
-              --flash_mode qio --flash_freq 80m --flash_size 16MB \
+              --flash_mode keep --flash_freq keep --flash_size 16MB \
               0x0 dist/bootloader.bin \
               0x8000 dist/partitions.bin \
               0x10000 dist/firmware.bin
