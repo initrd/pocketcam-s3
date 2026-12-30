@@ -130,14 +130,14 @@ static const char POCKETCAM_INDEX_HTML[] PROGMEM = R"rawliteral(<!DOCTYPE html>
 </div>
 <script>
 const FILTERS=[
-  {id:0,name:'CCD',vibe:'Cool 2002 snap',css:'contrast(1.08) saturate(0.96) hue-rotate(-3deg)'},
-  {id:1,name:'VIVID',vibe:'Toy disposable pop',css:'contrast(1.16) saturate(1.4) brightness(1.05)'},
-  {id:2,name:'VHS',vibe:'94 warm tape',css:'contrast(1.02) sepia(0.32) saturate(0.85)'},
-  {id:3,name:'B&W',vibe:'Ilford zine mono',css:'grayscale(1) contrast(1.28)'},
-  {id:4,name:'NIGHT',vibe:'Camcorder IR green',css:'grayscale(1) sepia(1) hue-rotate(68deg) saturate(3) contrast(1.2)'},
-  {id:5,name:'GOLD',vibe:'Gold 200 35mm film',css:'contrast(1.06) saturate(1.18) sepia(0.24) brightness(1.04)'},
-  {id:6,name:'POLA',vibe:'Instant 79 faded',css:'contrast(0.9) saturate(0.82) sepia(0.2) brightness(1.08)'},
-  {id:7,name:'NEG',vibe:'Analog film strip',css:'invert(1) contrast(1.12) saturate(0.95)'}
+  {id:0,name:'CCD',vibe:'Cool 2002 snap',css:'contrast(1.2) saturate(0.88) hue-rotate(-14deg) brightness(1.02)'},
+  {id:1,name:'VIVID',vibe:'Toy disposable pop',css:'contrast(1.28) saturate(1.8) brightness(1.07)'},
+  {id:2,name:'VHS',vibe:'94 warm tape',css:'contrast(0.94) sepia(0.62) saturate(0.82) brightness(1.06)'},
+  {id:3,name:'B&W',vibe:'Ilford zine mono',css:'grayscale(1) contrast(1.62)'},
+  {id:4,name:'NIGHT',vibe:'Camcorder IR green',css:'grayscale(1) sepia(1) hue-rotate(72deg) saturate(4) contrast(1.5)'},
+  {id:5,name:'GOLD',vibe:'Gold 200 35mm film',css:'contrast(1.16) saturate(1.42) sepia(0.42) brightness(1.06)'},
+  {id:6,name:'POLA',vibe:'Instant 79 faded',css:'contrast(0.78) saturate(0.72) sepia(0.36) brightness(1.16)'},
+  {id:7,name:'NEG',vibe:'Analog film strip',css:'invert(1) contrast(1.24) saturate(1.05)'}
 ];
 let curFilter=0,curEv=1,vflip=1,hmirror=1,stampOn=true,viewRot=0,streamOn=false,latestPhotoUrl='';
 let liveAbort=null,liveLoopId=0,liveObjUrl=null;
@@ -439,7 +439,8 @@ async function loadStatus(){
     renderFilterButtons();
     renderEvButtons();
     tickStamp();
-    document.getElementById('statusTxt').textContent=j.photos+' pics · '+j.batteryPct+'%';
+    const pwr=(typeof j.batteryPct==='number'&&j.batteryPct>=0&&j.batteryPct<=100)?(j.batteryPct+'%'):'USB';
+    document.getElementById('statusTxt').textContent=j.photos+' pics · '+pwr;
   }catch{document.getElementById('statusTxt').textContent='Offline';}
 }
 async function loadRoll(){

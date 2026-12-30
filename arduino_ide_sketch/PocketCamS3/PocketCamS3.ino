@@ -309,14 +309,14 @@ void applyRetroFilterBgr(uint8_t* rgb, int w, int h, uint8_t idx) {
   int vigAmt = 0;   // 0..256 darkness at extreme corners
   int grainAmt = 0; // +/- noise amplitude
   switch (idx) {
-    case 0: vigAmt = 52;  grainAmt = 5;  break; // CCD Cool
-    case 1: vigAmt = 36;  grainAmt = 4;  break; // Toy Vivid
-    case 2: vigAmt = 92;  grainAmt = 10; break; // VHS '94
-    case 3: vigAmt = 78;  grainAmt = 9;  break; // Ilford B&W
-    case 4: vigAmt = 110; grainAmt = 12; break; // Night IR
-    case 5: vigAmt = 56;  grainAmt = 7;  break; // Gold 200
-    case 6: vigAmt = 118; grainAmt = 7;  break; // Instant '79
-    case 7: vigAmt = 48;  grainAmt = 5;  break; // Film Neg
+    case 0: vigAmt = 96;  grainAmt = 8;  break; // CCD Cool
+    case 1: vigAmt = 72;  grainAmt = 6;  break; // Toy Vivid
+    case 2: vigAmt = 135; grainAmt = 16; break; // VHS '94
+    case 3: vigAmt = 115; grainAmt = 16; break; // Ilford B&W
+    case 4: vigAmt = 155; grainAmt = 18; break; // Night IR
+    case 5: vigAmt = 95;  grainAmt = 11; break; // Gold 200
+    case 6: vigAmt = 175; grainAmt = 10; break; // Instant '79
+    case 7: vigAmt = 72;  grainAmt = 9;  break; // Film Neg
   }
 
   uint32_t rng = (uint32_t)millis() ^ 0xA53C9E17u;
@@ -325,6 +325,7 @@ void applyRetroFilterBgr(uint8_t* rgb, int w, int h, uint8_t idx) {
   for (int y = 0; y < h; y++) {
     int dy = y - cy;
     int dySq = dy * dy;
+    bool scanDim = ((idx == 2 && (y & 3) == 0) || (idx == 4 && (y % 3) == 0));
     for (int x = 0; x < w; x++, off += 3) {
       int b = rgb[off];
       int g = rgb[off + 1];
@@ -332,79 +333,85 @@ void applyRetroFilterBgr(uint8_t* rgb, int w, int h, uint8_t idx) {
       int luma = (r * 77 + g * 150 + b * 29) >> 8;
 
       switch (idx) {
-        case 0: { // CCD Cool: crisp early-2000s cyan-slate shadows
-          r = ((r - 128) * 110) / 100 + 125;
-          g = ((g - 128) * 110) / 100 + 128;
-          b = ((b - 128) * 112) / 100 + 135;
-          r += (128 - luma) * -6 / 128;
-          b += (128 - luma) * 10 / 128;
-          break;
-        }
-        case 1: { // Toy Vivid: punchy disposable-camera pop
-          r = luma + ((r - luma) * 145) / 100;
-          g = luma + ((g - luma) * 138) / 100;
-          b = luma + ((b - luma) * 135) / 100;
-          r = ((r - 128) * 116) / 100 + 134;
-          g = ((g - 128) * 116) / 100 + 132;
-          b = ((b - 128) * 116) / 100 + 128;
-          break;
-        }
-        case 2: { // VHS '94: faded amber-magenta camcorder tape
-          int sr = (r * 108 + g * 102 + b * 46) >> 8;
-          int sg = (r * 76  + g * 124 + b * 42) >> 8;
-          int sb = (r * 46  + g * 80  + b * 96) >> 8;
-          r = sr + 18;
-          g = sg + 6;
-          b = sb + 12;
-          break;
-        }
-        case 3: { // Ilford B&W: high-contrast monochrome zine
-          int m = ((luma - 128) * 132) / 100 + 128;
-          r = g = b = m;
-          break;
-        }
-        case 4: { // Night IR: camcorder phosphor green
-          int m = ((luma - 118) * 136) / 100 + 128;
-          if (m < 0) m = 0;
-          if (m > 255) m = 255;
-          r = (m * 42) >> 8;
-          g = (m * 248) >> 8;
-          b = (m * 92) >> 8;
-          break;
-        }
-        case 5: { // Gold 200: warm golden-hour 35mm film
-          r = luma + ((r - luma) * 122) / 100;
-          g = luma + ((g - luma) * 116) / 100;
-          b = luma + ((b - luma) * 98) / 100;
-          r = ((r - 128) * 108) / 100 + 140;
-          g = ((g - 128) * 106) / 100 + 132;
-          b = ((b - 128) * 104) / 100 + 114;
-          // Lifted slightly warm-teal shadows
-          if (luma < 90) {
-            r += (90 - luma) / 14;
-            g += (90 - luma) / 10;
-            b += (90 - luma) / 12;
+        case 0: { // CCD Cool: unmistakable icy-cyan 2002 compact digicam
+          r = ((r - 128) * 122) / 100 + 112;
+          g = ((g - 128) * 122) / 100 + 128;
+          b = ((b - 128) * 126) / 100 + 150;
+          if (luma < 140) {
+            r -= (140 - luma) / 7;
+            b += (140 - luma) / 5;
           }
           break;
         }
-        case 6: { // Instant '79: dreamy milky Polaroid fade
-          r = luma + ((r - luma) * 82) / 100;
-          g = luma + ((g - luma) * 82) / 100;
-          b = luma + ((b - luma) * 76) / 100;
-          r = (r * 195) / 256 + 44;
-          g = (g * 198) / 256 + 42;
-          b = (b * 184) / 256 + 40;
+        case 1: { // Toy Vivid: bold sunny disposable-camera pop
+          r = luma + ((r - luma) * 185) / 100;
+          g = luma + ((g - luma) * 175) / 100;
+          b = luma + ((b - luma) * 168) / 100;
+          r = ((r - 128) * 128) / 100 + 140;
+          g = ((g - 128) * 128) / 100 + 135;
+          b = ((b - 128) * 128) / 100 + 126;
           break;
         }
-        case 7: { // Film Neg: inverted analog film strip w/ cool cyan tint
+        case 2: { // VHS '94: heavy faded amber-magenta camcorder tape + scanlines
+          int sr = (r * 116 + g * 122 + b * 48) >> 8;
+          int sg = (r * 78  + g * 136 + b * 36) >> 8;
+          int sb = (r * 38  + g * 68  + b * 82) >> 8;
+          r = (sr * 212) / 256 + 44;
+          g = (sg * 204) / 256 + 26;
+          b = (sb * 192) / 256 + 22;
+          break;
+        }
+        case 3: { // Ilford B&W: dramatic high-contrast monochrome zine
+          int m = ((luma - 124) * 162) / 100 + 124;
+          r = g = b = m;
+          break;
+        }
+        case 4: { // Night IR: intense camcorder phosphor green + scanlines
+          int m = ((luma - 108) * 165) / 100 + 136;
+          if (m < 0) m = 0;
+          if (m > 255) m = 255;
+          r = (m * 28) >> 8;
+          g = (m * 255) >> 8;
+          b = (m * 96) >> 8;
+          break;
+        }
+        case 5: { // Gold 200: rich golden-hour 35mm film
+          r = luma + ((r - luma) * 145) / 100;
+          g = luma + ((g - luma) * 130) / 100;
+          b = luma + ((b - luma) * 88) / 100;
+          r = ((r - 128) * 116) / 100 + 154;
+          g = ((g - 128) * 112) / 100 + 136;
+          b = ((b - 128) * 106) / 100 + 98;
+          if (luma < 96) {
+            g += (96 - luma) / 7;
+            b += (96 - luma) / 6;
+          }
+          break;
+        }
+        case 6: { // Instant '79: dreamy milky faded Polaroid print
+          r = luma + ((r - luma) * 68) / 100;
+          g = luma + ((g - luma) * 68) / 100;
+          b = luma + ((b - luma) * 58) / 100;
+          r = (r * 176) / 256 + 64;
+          g = (g * 180) / 256 + 60;
+          b = (b * 158) / 256 + 52;
+          break;
+        }
+        case 7: { // Film Neg: bold inverted analog film strip w/ cool cyan tint
           r = 255 - r;
           g = 255 - g;
           b = 255 - b;
-          r = ((r - 128) * 112) / 100 + 118;
-          g = ((g - 128) * 112) / 100 + 132;
-          b = ((b - 128) * 114) / 100 + 142;
+          r = ((r - 128) * 124) / 100 + 110;
+          g = ((g - 128) * 124) / 100 + 134;
+          b = ((b - 128) * 128) / 100 + 152;
           break;
         }
+      }
+
+      if (scanDim) {
+        r = (r * 218) >> 8;
+        g = (g * 218) >> 8;
+        b = (b * 218) >> 8;
       }
 
       if (grainAmt > 0) {
@@ -421,8 +428,8 @@ void applyRetroFilterBgr(uint8_t* rgb, int w, int h, uint8_t idx) {
         int dx = x - cx;
         int d2 = dx * dx + dySq;
         int t = (d2 << 8) / maxDistSq; // 0 center .. 256 corner
-        if (t > 64) {
-          int v = ((t - 64) * vigAmt) / 192;
+        if (t > 44) {
+          int v = ((t - 44) * vigAmt) / 212;
           int gain = 256 - v;
           r = (r * gain) >> 8;
           g = (g * gain) >> 8;
@@ -659,7 +666,7 @@ void drawOled() {
   display.setTextColor(SSD1306_WHITE);
 
   int batt = pmu.getBatteryPercent();
-  if (batt < 0 || batt > 100) batt = 100;
+  bool hasBatt = (batt >= 0 && batt <= 100);
 
   // Shared top bar (identical on standby & feedback/filter screens)
   display.setTextSize(1);
@@ -668,9 +675,13 @@ void drawOled() {
   display.setCursor(52, 0);
   display.print("Q");
   display.print(settings.jpegQuality);
-  display.setCursor(98, 0);
-  display.print(batt);
-  display.print("%");
+  display.setCursor(hasBatt ? 98 : 108, 0);
+  if (hasBatt) {
+    display.print(batt);
+    display.print("%");
+  } else {
+    display.print("USB");
+  }
   display.drawLine(0, 10, 128, 10, SSD1306_WHITE);
 
   if (millis() < oledToastUntil && !oledToastTitle.isEmpty()) {
